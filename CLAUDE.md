@@ -632,7 +632,11 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   `kind`: `drawdown` (a measured loss) is manual-only and `--resume` resets the
   mark; `evidence` (blind 12h, no or corrupt mark, unreadable pause file) clears
   itself on the first clean evaluation. Blind is not a loss: NAV goes blind
-  whenever a dust token has no quote route. Paused re-alerts every 6h.
+  whenever a dust token has no quote route. Paused re-alerts every 6h. One NAV
+  row never moves the mark or pauses: both need two consecutive acceptable rows
+  (the lower for a peak, the higher for a drawdown); a lone spike or dip is
+  journaled `spike_ignored`. A NAV snapshot that straddled a deploy/close/swap is
+  flagged `snapshot_straddles_tx` and is not equity (2026-11-30 double count).
 - **A one-sided rung settles in quote.** `--no-swap-out` exists in both executors
   but the monitor never passes it: the re-list that kept filled bags was retired
   2026-08-13 (see the note by `ASK_BAG_STOP_PCT`). Closes that ended in quote

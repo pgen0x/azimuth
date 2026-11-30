@@ -26,6 +26,13 @@ Flow-neutral high-water mark
     A deposit raises the peak and the equity alike, so it neither trips the guard
     nor inflates the mark; a loss after it is measured against the larger capital.
 
+Confirmation: one NAV row can be wrong (2026-11-30: a snapshot read cash before a deploy and the
+LP mark after it, counting the deployed SOL twice; the raised mark then read the next true row as a
+32% drawdown). So the mark rises only to the LOWER of the last two acceptable rows, and a drawdown
+pause needs the HIGHER of them past the limit. A single-row spike or dip is journaled as
+spike_ignored and changes nothing. Rows the NAV writer flags as straddling a transaction
+(snapshot_straddles_tx, or the older snapshot_changed_or_slow issue) are not equity at all.
+
 Pauses (fail closed) come in two kinds, recorded as `kind` in the pause file:
     drawdown  dd >= RISK_MAX_DRAWDOWN (env, default 0.30; outside (0, 1) keeps 0.30).
               A measured loss: cleared ONLY by `--resume --note "..."`, which journals who
@@ -200,15 +207,27 @@ def basis_of(row):
 
 
 def observe(profiles, now):
-    """Newest acceptable row per profile, summed. Missing rows are reported, never zero."""
+    """Newest acceptable row per profile, summed. Missing rows are reported, never zero.
+
+    Each profile also reports the acceptable row before it on the same basis (`prev_adj`, flow-neutral).
+    When every profile has one, `adj_peak` sums the LOWER of each profile's two adj values and
+    `adj_floor` the HIGHER: a new high-water mark must hold on both rows, and so must a drawdown.
+    One row can be wrong (2026-11-30: a snapshot read cash before a deploy and the LP mark after it,
+    counting the deployed SOL twice); two consecutive rows agreeing is the confirmation."""
     per, missing = {}, []
     for p in profiles:
         found = None
         for row in reversed(_tail_rows(Path(p) / "memories" / "dlmm_nav.jsonl")):
             got = acceptable(row, now)
-            if got:
-                found = {"ts": int(row["ts"]), "equity": got[0], "flow": got[1], "basis": basis_of(row)}
+            if not got:
+                continue
+            if found is None:
+                found = {"ts": int(row["ts"]), "equity": got[0], "flow": got[1], "basis": basis_of(row), "prev_adj": None}
+            elif basis_of(row) == found["basis"]:
+                found["prev_adj"] = got[0] - got[1]
                 break
+            else:
+                break  # the flow sum restarted between the two rows: nothing to confirm against
         if found:
             per[str(p)] = found
         else:
@@ -219,6 +238,12 @@ def observe(profiles, now):
         obs["flow"] = sum(v["flow"] for v in per.values())
         obs["adj"] = obs["equity"] - obs["flow"]
         obs["oldest_ts"] = min(v["ts"] for v in per.values())
+        obs["newest_ts"] = max(v["ts"] for v in per.values())
+        obs["confirmed"] = all(v["prev_adj"] is not None for v in per.values())
+        if obs["confirmed"]:
+            pairs = [(v["equity"] - v["flow"], v["prev_adj"]) for v in per.values()]
+            obs["adj_peak"] = sum(min(a, b) for a, b in pairs)
+            obs["adj_floor"] = sum(max(a, b) for a, b in pairs)
     return obs
 
 
@@ -313,7 +338,7 @@ def evaluate(profiles, now=None, env=None, write=True):
     if blind_s >= BLIND_PAUSE_S:
         evidence.append(f"blind {blind_s / 3600:.1f}h: no acceptable NAV row for every profile")
 
-    new_hwm, rebase, measured = None, None, False
+    new_hwm, rebase, measured, spike = None, None, False, None
     if state and _num(state.get("hwm_adj")) is not None and "adj" in obs:
         basis = state.get("basis") or {}
         changed = {p for p, v in obs["profiles"].items() if basis.get(p) != v["basis"]}
@@ -332,15 +357,30 @@ def evaluate(profiles, now=None, env=None, write=True):
                 rebase = {"changed": sorted(changed), "peak_sol": last_peak,
                           "basis": {p: v["basis"] for p, v in obs["profiles"].items()}}
         if hwm_adj is not None:
-            hwm_adj = max(hwm_adj, obs["adj"])
-            peak, dd = drawdown(hwm_adj, obs)
+            # Only confirmed equity moves the mark or pauses: the lower of the last two rows for a new
+            # peak, the higher for a drawdown. A one-row spike or dip is journaled, never acted on.
+            confirmed = obs.get("confirmed", False)
+            if confirmed:
+                hwm_adj = max(hwm_adj, obs["adj_peak"])
+            _, raw_dd = drawdown(hwm_adj, obs)  # what the newest row alone says
+            status["confirmed"] = confirmed
+            if confirmed:
+                peak, dd = drawdown(hwm_adj, dict(obs, equity=obs["adj_floor"] + obs["flow"]))
+            else:
+                peak, dd = drawdown(hwm_adj, obs)
+            if dd is not None:
+                dd = max(0.0, dd)  # above the mark (an unconfirmed higher row) is no drawdown, not a negative one
             status.update(peak=peak, dd=dd)
             if dd is None:
                 evidence.append("peak equity not positive; drawdown unmeasurable")
-            else:
+            elif confirmed:
                 measured = True
                 if dd >= limit - DD_EPSILON:
                     loss.append(f"drawdown {dd:.1%} >= {limit:.0%}")
+            if obs["adj"] > hwm_adj + DD_EPSILON:
+                spike = {"kind": "peak", "row_adj": obs["adj"], "confirmed_adj": obs.get("adj_peak")}
+            elif raw_dd is not None and raw_dd >= limit - DD_EPSILON and (not confirmed or dd is None or dd < limit - DD_EPSILON):
+                spike = {"kind": "dip", "row_dd": raw_dd, "confirmed_dd": dd if confirmed else None}
             if rebase or hwm_adj > state["hwm_adj"]:
                 new_hwm = hwm_adj
     reasons = loss + evidence
@@ -361,6 +401,10 @@ def evaluate(profiles, now=None, env=None, write=True):
                              "was carried over from the last measured peak.", env)
         if measured and status["peak"] is not None:
             state["last_peak_sol"] = status["peak"]
+        if spike and state.get("spike_logged_ts") != obs.get("newest_ts"):
+            # One journal row per NAV row, however many guard runs see it.
+            _journal(sd, {"event": "spike_ignored", "at": now, "row_ts": obs.get("newest_ts"), **spike})
+            state["spike_logged_ts"] = obs.get("newest_ts")
         alerts = state.setdefault("alerted", {})
         if BLIND_ALERT_S <= blind_s < BLIND_PAUSE_S and not alerts.get("blind"):
             if _alert(profiles, f"⚠️ Azimuth risk guard is blind for {blind_s / 3600:.1f}h (no acceptable NAV "

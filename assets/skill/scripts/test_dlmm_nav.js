@@ -242,6 +242,30 @@ global.fetch=async url=>{if(url.includes('/quote?'))throw new Error('no route');
  fs.writeFileSync(path.join(dir,'dlmm_nav.jsonl'),JSON.stringify(initialSnapshot)+'\n');
  unknown=true;const missing=await collect(args);assert.equal(missing.nav_sol,null);assert.equal(missing.issues[0],'unpriced_token:unknown');
  assert.equal(fs.readFileSync(path.join(dir,'dlmm_wallet_transactions.jsonl'),'utf8').trim().split('\n').length,1);
+ // A snapshot that straddles a deploy/close/swap is flagged (2026-11-30: cash read before a deploy,
+ // its LP mark after, the deployed SOL counted twice). Journal and reservation witnesses each suffice.
+ {
+   const lastNav=()=>JSON.parse(fs.readFileSync(path.join(dir,'dlmm_nav.jsonl'),'utf8').trim().split('\n').at(-1));
+   assert.equal(lastNav().snapshot_straddles_tx,false);
+   const txFile=path.join(dir,'dlmm_transactions.jsonl'), txBefore=fs.existsSync(txFile)?fs.readFileSync(txFile,'utf8'):null;
+   const nowS=Math.floor(Date.now()/1000);
+   fs.appendFileSync(txFile,JSON.stringify({ts:nowS-60,kind:'swap',signature:'straddle-old',lastValidBlockHeight:1})+'\n');
+   fs.appendFileSync(txFile,JSON.stringify({ts:nowS-3600,kind:'deploy',signature:'straddle-older',lastValidBlockHeight:1})+'\n');
+   await collect(args);
+   assert.equal(lastNav().snapshot_straddles_tx,true);
+   assert.ok(lastNav().issues.includes('snapshot_changed_or_slow'));
+   assert.equal(lastNav().nav_sol,null);
+   if (txBefore===null) fs.rmSync(txFile); else fs.writeFileSync(txFile,txBefore);
+   fs.appendFileSync(txFile,JSON.stringify({ts:nowS-3600,kind:'deploy',signature:'straddle-older',lastValidBlockHeight:1})+'\n');
+   await collect(args);
+   assert.equal(lastNav().snapshot_straddles_tx,false);            // an hour-old deploy is no straddle
+   if (txBefore===null) fs.rmSync(txFile); else fs.writeFileSync(txFile,txBefore);
+   const pending=path.join(dir,'dlmm_pending_deploys');
+   fs.mkdirSync(pending,{recursive:true});fs.writeFileSync(path.join(pending,'W.json'),'{}');
+   await collect(args);
+   assert.equal(lastNav().snapshot_straddles_tx,true);             // a reservation written mid-snapshot
+   fs.rmSync(pending,{recursive:true,force:true});
+ }
  // Optional inline rent evidence cannot consume the expiry refresh budget.
  const cachedFact=JSON.parse(fs.readFileSync(path.join(dir,'dlmm_wallet_transactions.jsonl'),'utf8').trim());
  cachedFact.schema_version=11;cachedFact.classification='recorded_bot';

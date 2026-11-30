@@ -781,7 +781,7 @@ async function collect({dir, wallet, PublicKey, rpc, historyOnly=false, includeR
   try {
     const pending=path.join(dir,'dlmm_pending_deploys');
     reserved=fs.existsSync(pending) && fs.readdirSync(pending).filter(f=>f.endsWith('.json')).some(f=>{
-      const t=fs.statSync(path.join(pending,f)).mtimeMs/1000; return t>=windowStart && t<=windowEnd;
+      const t=Math.floor(fs.statSync(path.join(pending,f)).mtimeMs/1000); return t>=windowStart && t<=windowEnd;
     });
   } catch { reserved=true; } // unreadable: assume the worst, the guard waits for the next row
   const straddles=head[0]?.slot>slot || journaled || reserved;
