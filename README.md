@@ -352,7 +352,7 @@ Four isolated modes, each with its own budget in the agent:
 | `turnover` | 30m | $10k | 0.15% | $150k | 500   | $25  |
 | `pulse` | 5m  | $10k | —     | $150k | 500   | —    |
 
-`pulse` gates on fee/**active**-TVL (≥ 0.05 for the 5m window) rather than
+`pulse` gates on fee/**active**-TVL (≥ `PULSE_MIN_FEE_ACTIVE_TVL`, default 0.025, for the 5m window) rather than
 fee/TVL, and has no absolute fees/day floor — see below.
 
 Shared gates (all modes): SOL-paired · `volatility > 0` · organic score
@@ -400,7 +400,7 @@ What it drops relative to `turnover`: no base-fee, volume/TVL, swap-count or
 unique-trader gate (it takes trending pools, not only high-fee oscillators);
 no fee/TVL or fees/day floor; no volatility ceiling; no yield-decline gate; no
 `warning`-severity gate (critical still hard-rejects). What it adds: fee/active-TVL
-≥ 0.05 and window volume ≥ $500. Organic stays at **60**, above turnover's
+≥ `PULSE_MIN_FEE_ACTIVE_TVL` (default 0.025) and window volume ≥ $500. Organic stays at **60**, above turnover's
 relaxed 50 — without the swap/trader wash-trade guards, organic score is the
 only inorganic-volume defence left in the screen.
 

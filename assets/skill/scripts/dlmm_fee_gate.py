@@ -20,6 +20,21 @@ DEFAULT_BAR = 0.025
 OLD_BAR = 0.05
 
 
+def valid_bar(value):
+    return type(value) in (int, float) and math.isfinite(value) and 0 < value <= 1
+
+
+def batch_fee_bar(records):
+    """The daemon's bar from a --from-batch payload (pulse_fee_bar_pct on each pulse candidate), else
+    None. The pipeline may run under the Hermes profile's environment rather than the daemon's, so
+    the daemon's own number wins over this process's env, like the bot and h24 bars."""
+    for rec in records if isinstance(records, list) else ():
+        bar = rec.get("pulse_fee_bar_pct") if isinstance(rec, dict) else None
+        if valid_bar(bar):
+            return float(bar)
+    return None
+
+
 def pulse_fee_bar(env=None):
     env = os.environ if env is None else env
     raw = (env.get(ENV_KEY) or "").strip()

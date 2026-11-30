@@ -24,7 +24,7 @@ from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_rej
 from dlmm_reentry_shadow import record_reentry_blocked
 from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
-from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag
+from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag, batch_fee_bar
 from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
 from dlmm_reentry_tag import reentry_tag
 
@@ -1022,7 +1022,9 @@ def get_momentum(mint, *, pool=None, evidence=None):
         return None, None, None, None
 
 TIMEFRAME_SCREENING_SCALES = {
-    "5m":   { "minFeeActiveTvlRatio": 0.02, "minVolume": 500 },
+    # The 5m floor sits below any pulse bar worth configuring (PULSE_MIN_FEE_ACTIVE_TVL, default
+    # 0.025), so max(bar, floor) is the bar itself and the header agrees with the daemon's screen.
+    "5m":   { "minFeeActiveTvlRatio": 0.01, "minVolume": 500 },
     "30m":  { "minFeeActiveTvlRatio": 0.15, "minVolume": 2000 },
     "1h":   { "minFeeActiveTvlRatio": 0.2,  "minVolume": 10000 },
     "2h":   { "minFeeActiveTvlRatio": 0.4,  "minVolume": 20000 },
@@ -1650,6 +1652,13 @@ def main():
             print(f"Signal strategy: {cli.strategy} overridden by {automatic_strategy} policy")
         cli.strategy = automatic_strategy
     min_tvl = params["MIN_TVL_USD"]
+    if mode == "pulse" and cli.from_batch:
+        try:
+            daemon_bar = batch_fee_bar(json.loads(cli.from_batch))
+        except (TypeError, ValueError):
+            daemon_bar = None
+        if daemon_bar is not None:
+            params["MIN_FEE_TVL_24H"] = daemon_bar
     min_fee_tvl = params["MIN_FEE_TVL_24H"]
     min_organic = params["MIN_ORGANIC_SCORE"]
     min_mcap = params["MIN_MCAP_USD"]

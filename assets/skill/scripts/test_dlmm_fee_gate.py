@@ -36,6 +36,18 @@ class Bar(unittest.TestCase):
         finally:
             importlib.reload(pipeline)
 
+    def test_daemon_bar_from_the_batch_wins(self):
+        self.assertEqual(fg.batch_fee_bar([{"pool": "x"}, {"pulse_fee_bar_pct": 0.04}]), 0.04)
+        for bad in (None, "[]", [], [{"pulse_fee_bar_pct": 0}], [{"pulse_fee_bar_pct": 2}],
+                    [{"pulse_fee_bar_pct": "0.03"}], [{"pulse_fee_bar_pct": True}], ["x"]):
+            self.assertIsNone(fg.batch_fee_bar(bad), bad)
+        src = Path(pipeline.__file__).read_text()
+        self.assertIn('daemon_bar = batch_fee_bar(json.loads(cli.from_batch))', src)
+        self.assertIn('params["MIN_FEE_TVL_24H"] = daemon_bar', src)
+        # The 5m floor never overrides a configured bar: the header shows the bar itself.
+        for bar in (0.0125, 0.025, 0.04):
+            self.assertEqual(pipeline.get_scaled_thresholds("5m", bar)[0], bar)
+
     def test_tag(self):
         self.assertEqual(fg.fee_gate_tag({"fee_active_tvl_ratio": 0.031}), {"below_old_bar": True, "ratio": 0.031})
         for c in ({"fee_active_tvl_ratio": 0.05}, {"fee_active_tvl_ratio": 0.2}, {}, {"fee_active_tvl_ratio": "x"},

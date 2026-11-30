@@ -176,7 +176,8 @@ var (
 	// organic 60/60) is identical to turnover's — 2026-07-28 realigned turnover
 	// onto exactly these numbers. What differs is everything turnover added on
 	// top and a plain trending screen never had:
-	//   - no fee/TVL floor; it gates fee/ACTIVE-TVL >= 0.05 for the 5m window
+	//   - no fee/TVL floor; it gates fee/ACTIVE-TVL >= PULSE_MIN_FEE_ACTIVE_TVL
+	//     (default 0.025, see DefaultPulseMinFeeActiveTVL) for the 5m window
 	//   - no absolute daily-fee floor
 	//   - a raw window-volume floor ($500) instead
 	//   - no base-fee%, volume/TVL, swap-count or unique-trader gates: it takes
