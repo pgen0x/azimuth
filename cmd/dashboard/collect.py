@@ -1494,11 +1494,36 @@ def reservation_unreadable(q):
     v=q.get('lastValidBlockHeight') if isinstance(q,dict) else None
     return not (isinstance(v,int) and not isinstance(v,bool))
 
+WALLET_SKIP_REASONS=('wallet_floor','ticket_below_minimum','insufficient_balance')
+SLOTS_PHANTOM_ALERT_S=2*3600
+
+def slots_phantom_block(memory, now):
+    """Slot-cap refusals where Redis said the mode was full but the portfolio API listed fewer of those
+    positions (dlmm_pipeline journal_slots_full): a phantom holding a slot. The current run of such rows,
+    newest backwards, broken by a gap over WALLET_FLOOR_GAP_S or by a row the API agreed with. None when
+    there is no run or its newest row is older than that gap; rows without an API count are no evidence."""
+    rows,_=tail(memory/'dlmm_capacity_skips.jsonl',limit=20000,budget=2*1024*1024)
+    def as_int(v): return v if isinstance(v,int) and not isinstance(v,bool) else None
+    rows=sorted((r for r in rows if r.get('source')=='pipeline' and r.get('reason')=='slots_full' and number(r.get('ts'))
+                 and r['ts']<=now and as_int(r.get('api_count')) is not None and as_int(r.get('redis_count')) is not None),
+                key=lambda r:r['ts'])
+    if not rows or now-rows[-1]['ts']>WALLET_FLOOR_GAP_S: return None
+    phantom=lambda r: r['api_count']<r['redis_count']
+    if not phantom(rows[-1]): return None
+    start=rows[-1]['ts']; prev=start
+    for r in reversed(rows[:-1]):
+        if prev-r['ts']>WALLET_FLOOR_GAP_S or not phantom(r): break
+        start=prev=r['ts']
+    last=rows[-1]
+    return {'since':start,'age_s':round(now-start),'mode':last.get('mode'),'redis_count':last['redis_count'],
+            'api_count':last['api_count'],'cap':last.get('cap')}
+
 def wallet_floor_block(memory, now):
     """The current streak of pipeline wallet-level refusals, if it is still running (last row within
     WALLET_FLOOR_GAP_S) and no deploy was submitted since it began. None when there is no streak."""
     rows,_=tail(memory/'dlmm_capacity_skips.jsonl',limit=20000,budget=2*1024*1024)
-    rows=sorted((r for r in rows if r.get('source')=='pipeline' and number(r.get('ts')) and r['ts']<=now),key=lambda r:r['ts'])
+    rows=sorted((r for r in rows if r.get('source')=='pipeline' and r.get('reason') in WALLET_SKIP_REASONS
+                 and number(r.get('ts')) and r['ts']<=now),key=lambda r:r['ts'])
     deployed=last_deploy_ts(memory)
     if deployed is not None: rows=[r for r in rows if r['ts']>deployed]
     if not rows or now-rows[-1]['ts']>WALLET_FLOOR_GAP_S: return None
@@ -1761,6 +1786,29 @@ def entry_funnel(profile, run, now, since=None, native_sol=None, native_as_of=No
                   'dlmm_transactions.jsonl; verified/unverified from dlmm_deploy_verifications.jsonl or report-guard receipts, unknown = no verdict on record.')
     return out
 
+SEEN_STORE_ALERT_S=30*60   # store_errors>0 on every evidence cycle this long
+SEEN_STORE_FRESH_S=15*60   # the newest evidence cycle must be this recent
+CYCLE_STORE_RE=re.compile(r'cycle done — .*passed_screen=(\d+).*\bstore_errors=(\d+)')
+
+def seen_store_errors(run, now):
+    """The daemon's seen-store (Redis) failure streak from its `cycle done` lines, or None.
+
+    Every screened pool is marked in the seen store; with Redis down each mark fails and the cycle line
+    reads passed_screen>0 sent=0 with nothing else to show for it. Only cycles that screened a pool are
+    evidence (a cycle with nothing screened never touches the store). A streak is the run of evidence
+    cycles, newest backwards, all with store_errors>0; the newest must be recent."""
+    msgs,status=_journal(run,'azimuth.service',['--since','@%d'%int(now-3*3600),'--grep','cycle done','-n','5000'],cap=4*1024*1024,timeout=6)
+    rows=[]
+    for ts,text in msgs:
+        m=CYCLE_STORE_RE.search(text or '')
+        if m and number(ts) and int(m.group(1))>0: rows.append((ts,int(m.group(2))))
+    if not rows or now-rows[-1][0]>SEEN_STORE_FRESH_S or rows[-1][1]==0: return None
+    start=rows[-1][0]; cycles=0
+    for ts,n in reversed(rows):
+        if n==0: break
+        start=ts; cycles+=1
+    return {'since':start,'age_s':round(now-start),'cycles':cycles,'last_errors':rows[-1][1]}
+
 def brief_health(profile, run, now, statvfs=os.statvfs, meminfo='/proc/meminfo'):
     h={'units':[],'failed_units':[],'disk_free_pct':None,'mem_available_mb':None,'monitor_tick_age_s':None}
     try:
@@ -1790,6 +1838,7 @@ def brief_health(profile, run, now, statvfs=os.statvfs, meminfo='/proc/meminfo')
     ticks,_=_journal(run,'azimuth-sol-monitor.service',['-n','1','--grep','^OBSERVER_TICK'])
     if not ticks: ticks,_=_journal(run,'azimuth-sol-monitor.service',['-n','1'])
     if ticks and number(ticks[-1][0]): h['monitor_tick_age_s']=round(now-ticks[-1][0])
+    h['seen_store_errors']=seen_store_errors(run,now)
     return h
 
 def brief_markers(memory, now):
@@ -1829,7 +1878,7 @@ def brief_markers(memory, now):
                 c['count']+=1; c['oldest_s']=max(c['oldest_s'],round(age))
     blocking.sort(key=lambda b:-b['age_s']); reservations.sort(key=lambda b:-b['age_s'])
     return {'total':total,'stale':stale,'entries_blocked_by':blocking,'pending_deploy_blocking':reservations,
-            'wallet_floor':wallet_floor_block(memory,now),
+            'wallet_floor':wallet_floor_block(memory,now),'slots_phantom':slots_phantom_block(memory,now),
             'basis':'Marker files in memories/'+','.join(MARKER_DIRS)+'; age = file mtime (settlement: its queued_at or close ts when older). '
                     'entries_blocked_by: settlement markers the executor entry gate refuses deploys for, older than %dm. '
                     'pending_deploy_blocking: unreadable deploy reservations (no valid lastValidBlockHeight) older than %dm. '
@@ -1866,6 +1915,10 @@ def brief_alerts(health, funnel, now, markers=None, mem_min=BRIEF_MEM_MIN_MB):
     age=health.get('monitor_tick_age_s')
     if age is None: flag('monitor_tick_unknown','no monitor tick found in its journal')
     elif age>BRIEF_TICK_STALE_S: flag('monitor_tick_stale','monitor last tick %ds ago > %ds'%(age,BRIEF_TICK_STALE_S))
+    se=health.get('seen_store_errors')
+    if se and se.get('age_s',0)>=SEEN_STORE_ALERT_S:
+        flag('seen_store_errors','daemon seen store (Redis) failing for %s: %d cycles screened pools and sent none (last cycle %d store errors)'%(
+            _span(se['age_s']),se.get('cycles') or 0,se.get('last_errors') or 0))
     stale=(markers or {}).get('stale') or {}
     if stale:
         parts=['%s %d (oldest %s)'%(k,v['count'],_span(v['oldest_s'])) for k,v in sorted(stale.items())]
@@ -1880,6 +1933,11 @@ def brief_alerts(health, funnel, now, markers=None, mem_min=BRIEF_MEM_MIN_MB):
     if held:
         flag('entries_blocked_by_pending_deploy','ALL entries refused for %s by unreadable deploy reservation %s (run dlmm_executor.js reconcile-stale-markers --execute)'%(
             _span(held[0]['age_s']),held[0]['file']))
+    sp=(markers or {}).get('slots_phantom')
+    if sp and sp.get('age_s',0)>=SLOTS_PHANTOM_ALERT_S:
+        flag('slots_full_phantom','ALL %s entries refused for %s: Redis holds %d of %s slots but the portfolio API lists %d of them '
+             '(phantom position; pipeline reconcile prunes after 24h of RPC unknown)'%(
+            sp.get('mode') or '?',_span(sp['age_s']),sp['redis_count'],sp.get('cap'),sp['api_count']))
     wf=(markers or {}).get('wallet_floor')
     if wf and wf.get('age_s',0)>=WALLET_FLOOR_ALERT_S:
         money=' (wallet %.3f SOL < %.3f SOL entry floor)'%(wf['balance_sol'],wf['floor_sol']) if wf.get('balance_sol') is not None and wf.get('floor_sol') is not None \

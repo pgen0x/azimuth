@@ -555,6 +555,13 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   `dlmm_stats.py --two-neg` judges them (revert on any close < -0.03 SOL, or
   after >= 15 closes when the mean and its pool-clustered CI upper bound are
   both < 0). The `pool_cash_upper_bound` branch is unchanged.
+- **A Redis active-set member is not a position.** `reconcile_redis_vs_meteora`
+  prunes on RPC-proved absence, and since 2026-11-30 also after an UNBROKEN day of
+  RPC "unknown" while the portfolio API never lists it (>= 3 checks, no gap over 6h;
+  `memories/dlmm_reconcile_unknown.json`, prunes journaled to
+  `dlmm_reconcile_pruned.jsonl`). Anything else keeps it. Slot-cap refusals journal
+  `slots_full` rows with the API count, so a phantom holding a slot alerts
+  (`slots_full_phantom`) long before that.
 - **Redis TTL is per-key on purpose.** `SetNX` per pool gives each an independent
   rolling `SEEN_TTL`. The old `SAdd`+`Expire` refreshed the whole set's TTL every
   write so pools were deduped forever — see the comment in `store.go`; don't
