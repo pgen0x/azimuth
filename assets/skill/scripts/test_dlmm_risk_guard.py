@@ -35,9 +35,14 @@ class Guard(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def add(self, *rows):
+    def add(self, *rows, confirm=True):
+        """Append NAV rows. By default each row is written twice (a copy 1s earlier), i.e. a level
+        that held for two consecutive rows, which is what the guard needs before it acts.
+        confirm=False writes a single row, for the one-row spike and dip cases."""
         with open(self.nav, "a") as f:
             for r in rows:
+                if confirm and isinstance(r.get("ts"), int):
+                    f.write(json.dumps(dict(r, ts=r["ts"] - 1)) + "\n")
                 f.write(json.dumps(r) + "\n")
 
     def run_guard(self, now, write=True):
@@ -64,6 +69,10 @@ class Guard(unittest.TestCase):
                     row(now, None), row(now + 3600, 1.0), {**row(now, 1.0), "external_flow_lamports": None},
                     {**row(now, 1.0), "known_asset_subtotal_sol": float("nan")}, {**row(now, 1.0), "ts": "x"}):
             self.assertIsNone(g.acceptable(bad, now), bad)
+        # A snapshot that straddled a transaction is never equity (the 2026-11-30 spike row).
+        self.assertIsNone(g.acceptable({**row(now, 1.28), "snapshot_straddles_tx": True}, now))
+        self.assertIsNone(g.acceptable({**row(now, 1.28), "issues": ["snapshot_changed_or_slow"]}, now))
+        self.assertIsNotNone(g.acceptable({**row(now, 1.0), "snapshot_straddles_tx": False, "issues": ["unpriced_token:x"]}, now))
         # nav_sol null (unquotable dust) does not blind the guard.
         self.assertIsNotNone(g.acceptable({**row(now, 1.0), "nav_sol": None}, now))
         # The newest ACCEPTABLE row wins over a newer unacceptable one.
@@ -128,6 +137,75 @@ class Guard(unittest.TestCase):
         s = self.run_guard(T0 + 1800)
         self.assertTrue(s["paused"])
         self.assertAlmostEqual(s["peak"], 2.0)
+
+    # -------------------------------------------------- one-row spikes (2026-11-30)
+
+    def spikes(self):
+        path = self.sd / "risk_guard.jsonl"
+        return [e for e in (json.loads(l) for l in path.read_text().splitlines()) if e["event"] == "spike_ignored"] \
+            if path.exists() else []
+
+    def hwm(self):
+        state, _ = g._read_json(self.sd / "risk_hwm.json")
+        return state["hwm_adj"]
+
+    def test_incident_sequence_moves_nothing(self):
+        # 0.868, then one row that counted the deployed SOL twice (1.2798), then 0.868 again.
+        self.add(row(T0, 0.868))
+        self.init()
+        self.add(row(T0 + 450, 1.2798), confirm=False)
+        s = self.run_guard(T0 + 500)
+        self.assertEqual((s["paused"], s["confirmed"]), (False, True))
+        self.assertAlmostEqual(self.hwm(), 0.868)
+        self.run_guard(T0 + 520)                          # a second guard run on the same row
+        self.assertEqual([(e["kind"], e["row_ts"]) for e in self.spikes()], [("peak", T0 + 450)])
+        self.add(row(T0 + 900, 0.868), confirm=False)
+        s = self.run_guard(T0 + 950)
+        self.assertFalse(s["paused"])
+        self.assertAlmostEqual(self.hwm(), 0.868)          # the spike never became the peak
+        self.assertAlmostEqual(s["dd"], 0.0)
+        self.assertFalse((self.sd / "risk_pause.json").exists())
+
+    def test_sustained_drawdown_pauses_on_the_second_row(self):
+        self.add(row(T0, 1.0))
+        self.init()
+        self.add(row(T0 + 450, 0.6), confirm=False)
+        s = self.run_guard(T0 + 500)
+        self.assertFalse(s["paused"])                      # one row past the limit: a dip, not a loss
+        self.assertEqual(self.spikes()[-1]["kind"], "dip")
+        self.assertAlmostEqual(self.spikes()[-1]["row_dd"], 0.4)
+        self.add(row(T0 + 900, 0.6), confirm=False)
+        s = self.run_guard(T0 + 950)
+        self.assertEqual((s["paused"], s["pause_kind"]), (True, "drawdown"))
+        self.assertAlmostEqual(s["dd"], 0.4)
+
+    def test_sustained_new_peak_raises_the_mark_on_the_second_row(self):
+        self.add(row(T0, 1.0))
+        self.init()
+        self.add(row(T0 + 450, 1.5), confirm=False)
+        self.run_guard(T0 + 500)
+        self.assertAlmostEqual(self.hwm(), 1.0)
+        self.add(row(T0 + 900, 1.4), confirm=False)        # the peak is the lower of the two
+        self.run_guard(T0 + 950)
+        self.assertAlmostEqual(self.hwm(), 1.4)
+        self.add(row(T0 + 1350, 0.98), confirm=False)      # 30% under 1.4, but one row: no pause yet
+        self.assertFalse(self.run_guard(T0 + 1400)["paused"])
+        self.add(row(T0 + 1800, 0.97), confirm=False)      # a second row past the limit
+        self.assertTrue(self.run_guard(T0 + 1850)["paused"])
+
+    def test_a_lone_row_is_unconfirmed(self):
+        self.add(row(T0, 0.5), confirm=False)
+        self.init("1.0")                                    # explicit mark; only one row exists
+        s = self.run_guard(T0 + 10)
+        self.assertEqual((s["paused"], s["confirmed"]), (False, False))
+        self.assertEqual(self.spikes()[-1]["kind"], "dip")
+
+    def test_rows_across_a_basis_change_do_not_confirm_each_other(self):
+        self.add(row(T0, 1.0))
+        self.init()
+        self.add(row(T0 + 450, 0.5, since=5_000), confirm=False)
+        s = self.run_guard(T0 + 500)
+        self.assertEqual((s["paused"], s["confirmed"]), (False, False))
 
     # -------------------------------------------------- trigger
 

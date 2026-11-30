@@ -766,10 +766,28 @@ async function collect({dir, wallet, PublicKey, rpc, historyOnly=false, includeR
   }
   const lpMeasured=lpReasons.length===0;
   const endSlot=await rpc(c=>c.getSlot('finalized'));
-  // A trade during the multi-source snapshot invalidates its combined mark.
+  // A trade during the multi-source snapshot invalidates its combined mark: native SOL is read
+  // first and LP marks last, so a deploy that lands in between counts the same SOL twice (once as
+  // cash, once as the new position), and a close counts it not at all. Three witnesses, any one
+  // enough: a newer wallet signature than the snapshot slot (landed), a deploy/close/swap
+  // submission journaled from 2 min before the start (its blockhash may still land), and a
+  // pending-deploy reservation written in that window. The flag makes the row unacceptable to
+  // dlmm_risk_guard.py; nav_sol is already null whenever any issue is set.
   const head=await rpc(c=>c.getSignaturesForAddress(publicKey,{limit:1},'finalized'));
-  if (head[0]?.slot>slot || now()-started>120) issues.push('snapshot_changed_or_slow');
+  const windowStart=started-120, windowEnd=now();
+  const journaled=tailRows(path.join(dir,'dlmm_transactions.jsonl'),1<<20)
+    .some(r => r && ['deploy','close','swap'].includes(r.kind) && Number(r.ts)>=windowStart && Number(r.ts)<=windowEnd);
+  let reserved=false;
+  try {
+    const pending=path.join(dir,'dlmm_pending_deploys');
+    reserved=fs.existsSync(pending) && fs.readdirSync(pending).filter(f=>f.endsWith('.json')).some(f=>{
+      const t=Math.floor(fs.statSync(path.join(pending,f)).mtimeMs/1000); return t>=windowStart && t<=windowEnd;
+    });
+  } catch { reserved=true; } // unreadable: assume the worst, the guard waits for the next row
+  const straddles=head[0]?.slot>slot || journaled || reserved;
+  if (straddles || now()-started>120) issues.push('snapshot_changed_or_slow');
   const snapshot={ts:now(),started_at:started,wallet,slot,end_slot:endSlot,coverage_since:since,
+    snapshot_straddles_tx:!!straddles,
     wallet_history_complete:coverage.wallet_history_complete,missing_transactions:missing,
     asset_scope:'native_SOL_SPL_Meteora_LP_and_reserves; NFTs_excluded',
     native_sol:balance/1e9,spl_mark_sol:tokenValue,lp_mark_sol:lpMeasured ? lpValue : null,refundable_rent_sol:rent/1e9,
