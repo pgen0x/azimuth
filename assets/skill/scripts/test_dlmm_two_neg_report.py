@@ -89,7 +89,7 @@ class Report(unittest.TestCase):
     def test_pipeline_journals_the_tag(self):
         src = (Path(__file__).resolve().parent / "dlmm_pipeline.py").read_text()
         self.assertIn('c["pool_cash_gate"] = {"v0_would_block": True}', src)
-        self.assertIn('"entry_live_gates", "pool_cash_gate")', src)
+        self.assertIn('"entry_live_gates", "pool_cash_gate",', src)
 
 
 if __name__ == "__main__":

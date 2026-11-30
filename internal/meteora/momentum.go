@@ -10,6 +10,20 @@ import (
 
 var momentumClient = &http.Client{Timeout: 10 * time.Second}
 
+// DefaultPulseMaxH24DropPct is pulse's 24h downtrend bar (percent change) when
+// PULSE_MAX_ENTRY_H24_DROP_PCT is unset or invalid. It is applied by the
+// pipeline, not here: pulse sets SkipMomentumGate, so MomentumReject never runs
+// for it. The daemon only ships the bar on each pulse candidate
+// (pulse_h24_bar_pct) so the pipeline uses this process's setting even when the
+// agent runs it under another environment. Other modes keep -25 in the
+// pipeline. A relaxed bar has a kill rule: dlmm_stats.py --h24.
+const DefaultPulseMaxH24DropPct = -50.0
+
+// ValidH24DropBar reports whether pct is a usable h24 bar: finite, in (-100, 0).
+func ValidH24DropBar(pct float64) bool {
+	return pct > -100 && pct < 0 // NaN fails both comparisons
+}
+
 // dexPair is one venue the token trades on. The token endpoint returns every
 // one of them, which is why picking the right entry matters — see momentumFrom.
 type dexPair struct {

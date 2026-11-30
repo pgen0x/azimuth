@@ -24,6 +24,8 @@ from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_rej
 from dlmm_reentry_shadow import record_reentry_blocked
 from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
+from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
+from dlmm_reentry_tag import reentry_tag
 
 CASH_POLICY = json.loads(Path(__file__).with_name('dlmm_cash_policy.json').read_text())
 if (type(CASH_POLICY.get('version')) is not int or CASH_POLICY['version'] != 1
@@ -843,7 +845,7 @@ def predeploy_live_gate_reject(candidate, deploy_sol, timeframe):
 # while bleeding on the higher timeframes — LPing into that = a falling knife.
 # These reject sustained downtrends before ranking. Hardcoded like the m5/h1 screen below.
 MAX_ENTRY_H6_DROP = -12.0    # reject if 6h price change below this
-MAX_ENTRY_H24_DROP = -25.0   # reject if 24h price change below this
+MAX_ENTRY_H24_DROP = -25.0   # reject if 24h price change below this (pulse: dlmm_downtrend_gate, default -50)
 
 # Pool-memory floor: summed PnL across a pool's last 10 closes at or below this
 # blocks re-entry. The gate fired on ANY negative sum until 2026-08-07, which
@@ -1997,13 +1999,23 @@ def main():
         # 26 minutes.
         skip_long_momentum = mode == "turnover"
         if h6 is not None and h6 < MAX_ENTRY_H6_DROP and not skip_long_momentum:
-            record_pipeline_reject(PROFILE_DIR, mode, "downtrend_h6", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
+            record_pipeline_reject(PROFILE_DIR, mode, "downtrend_h6", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"),
+                                   extra={"h6_pct": h6, "h6_bar_pct": MAX_ENTRY_H6_DROP})
             print(f"Skipping {c['name']} - 6h trend {h6:.1f}% < {MAX_ENTRY_H6_DROP}% (downtrend gate)")
             continue
-        if h24 is not None and h24 < MAX_ENTRY_H24_DROP and not skip_long_momentum:
-            record_pipeline_reject(PROFILE_DIR, mode, "downtrend_h24", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
-            print(f"Skipping {c['name']} - 24h trend {h24:.1f}% < {MAX_ENTRY_H24_DROP}% (downtrend gate)")
+        # Pulse has its own h24 bar (PULSE_MAX_ENTRY_H24_DROP_PCT, default -50,
+        # shipped on the candidate as pulse_h24_bar_pct); other modes keep -25.
+        h24_bar = downtrend_h24_bar(mode, c, MAX_ENTRY_H24_DROP)
+        if h24 is not None and h24 < h24_bar and not skip_long_momentum:
+            record_pipeline_reject(PROFILE_DIR, mode, "downtrend_h24", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"),
+                                   extra={"h24_pct": h24, "h24_bar_pct": h24_bar})
+            print(f"Skipping {c['name']} - 24h trend {h24:.1f}% < {h24_bar}% (downtrend gate)")
             continue
+        # Kill-rule cohort (dlmm_stats.py --h24): admitted only by pulse's relaxed bar.
+        waiver = None if skip_long_momentum else downtrend_waiver_tag(mode, h24, MAX_ENTRY_H24_DROP)
+        if waiver:
+            c["downtrend_gate"] = waiver
+            print(f"Downtrend gate: {c['name']} 24h trend {h24:.1f}% admitted by the pulse bar {h24_bar}% (h24_waived)")
         # Momentum term: reward up-trend, penalize weak. Clamped so it tunes ranking,
         # never dominates organic/yield. h1 weighted heavier than noisy m5.
         mom_adj = 0.0
@@ -2425,6 +2437,15 @@ def main():
 
     # A timed-out sender can still land. Adoption must retain the same risk
     # identity and learner inputs as normal registration after confirmation.
+    # Measurement only (dlmm_stats.py --reentry): what preceded this entry on the
+    # same mint. Never a gate; no prior close in 24h means no tag.
+    try:
+        reentry = reentry_tag(os.path.join(PROFILE_DIR, "memories", "dlmm_closes.jsonl"),
+                              winner.get("base_mint"), time.time())
+    except Exception:
+        reentry = None
+    if reentry:
+        winner["reentry"] = reentry
     entry_context = {key: winner.get(key) for key in ("pair", "base_mint", "base_symbol", "sol_is_x", "dev")}
     if risk_sizing is not None:
         entry_context["risk_sizing"] = risk_sizing
@@ -2434,7 +2455,7 @@ def main():
                              "volatility", "mcap", "holders", "tvl", "fee_pct",
                              "volume_tvl_ratio", "swap_count", "unique_traders",
                              "bot_holders_pct", "global_fees_sol", "bin_step",
-                             "entry_live_gates", "pool_cash_gate") if winner.get(key) is not None})
+                             "entry_live_gates", "pool_cash_gate", "downtrend_gate", "reentry") if winner.get(key) is not None})
     if mode == "pulse":
         # Bot-holder band of this entry, for the PULSE_MAX_BOT_HOLDERS_PCT kill
         # rule (dlmm_stats.py --bot-band). The monitor copies `signal` onto the close.

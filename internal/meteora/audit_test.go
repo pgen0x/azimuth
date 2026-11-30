@@ -55,3 +55,15 @@ func TestPulseBotBarRidesOnThePayload(t *testing.T) {
 		t.Fatalf("payload: with=%s without=%s", with, without)
 	}
 }
+
+func TestPulseH24BarRidesOnThePayload(t *testing.T) {
+	bar := -50.0
+	with, _ := json.Marshal(Candidate{PulseH24BarPct: &bar})
+	without, _ := json.Marshal(Candidate{})
+	if !strings.Contains(string(with), `"pulse_h24_bar_pct":-50`) || strings.Contains(string(without), "pulse_h24_bar_pct") {
+		t.Fatalf("payload: with=%s without=%s", with, without)
+	}
+	if !ValidH24DropBar(DefaultPulseMaxH24DropPct) || ValidH24DropBar(0) || ValidH24DropBar(-100) {
+		t.Fatal("ValidH24DropBar bounds")
+	}
+}

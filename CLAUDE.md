@@ -242,6 +242,20 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
     <date>` judges a raised bar's 25-30 band by its kill rule (>= 15 realized
     closes; revert if band realized < 0, the pool-clustered CI upper bound of
     the mean < 0, or any single close below -0.03 SOL).
+    Pulse also has its own 24h downtrend bar, `PULSE_MAX_ENTRY_H24_DROP_PCT`
+    (default -50, 2026-11-30; invalid or outside (-100, 0) keeps -50). Pulse
+    skips `MomentumReject`, so the pipeline applies it
+    (`dlmm_downtrend_gate.py`); the daemon only ships it as
+    `pulse_h24_bar_pct`. h6 (-12) and every other mode (-25) are unchanged. An
+    entry the old -25 bar would have refused carries
+    `signal.downtrend_gate.h24_waived`; `dlmm_stats.py --h24` judges that
+    cohort (`dlmm_cohort_report.py`: revert on any close < -0.03 SOL, or after
+    >= 15 closes when the mean and its pool-clustered CI upper bound are both
+    < 0). Reject rows now carry `h24_pct`/`h6_pct` and the bar. Every entry
+    also carries a measurement-only `signal.reentry` (hours since the last
+    close on the same mint, and whether it was a loss); `--reentry` reports
+    re-entries <= 6h after a loss close, the evidence for any longer
+    post-loss cooldown.
   - `pvp.go` — best-effort same-symbol rival detection (fail-open, advisory):
     flags candidates whose ticker is contested by an established token with
     its own live DLMM pool (`is_pvp` + rival stats); never rejects.
