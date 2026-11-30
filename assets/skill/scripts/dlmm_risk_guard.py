@@ -185,6 +185,11 @@ def acceptable(row, now):
         return None
     if _num(row.get("lp_mark_sol")) is None or row.get("wallet_history_complete") is not True:
         return None
+    # A snapshot that straddled a deploy/close counts the same SOL twice (or not at all): the
+    # 2026-11-30 row read cash before a deploy and the LP mark after it. Older rows carry only
+    # the writer's issue; newer ones also the explicit flag.
+    if row.get("snapshot_straddles_tx") is True or "snapshot_changed_or_slow" in (row.get("issues") or []):
+        return None
     return equity, flow / 1e9
 
 

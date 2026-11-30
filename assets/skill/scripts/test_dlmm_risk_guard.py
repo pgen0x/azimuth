@@ -64,6 +64,10 @@ class Guard(unittest.TestCase):
                     row(now, None), row(now + 3600, 1.0), {**row(now, 1.0), "external_flow_lamports": None},
                     {**row(now, 1.0), "known_asset_subtotal_sol": float("nan")}, {**row(now, 1.0), "ts": "x"}):
             self.assertIsNone(g.acceptable(bad, now), bad)
+        # A snapshot that straddled a transaction is never equity (the 2026-11-30 spike row).
+        self.assertIsNone(g.acceptable({**row(now, 1.28), "snapshot_straddles_tx": True}, now))
+        self.assertIsNone(g.acceptable({**row(now, 1.28), "issues": ["snapshot_changed_or_slow"]}, now))
+        self.assertIsNotNone(g.acceptable({**row(now, 1.0), "snapshot_straddles_tx": False, "issues": ["unpriced_token:x"]}, now))
         # nav_sol null (unquotable dust) does not blind the guard.
         self.assertIsNotNone(g.acceptable({**row(now, 1.0), "nav_sol": None}, now))
         # The newest ACCEPTABLE row wins over a newer unacceptable one.
