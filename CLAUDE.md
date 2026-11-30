@@ -546,6 +546,17 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   deployer ban. Eleven such bans starved Solana of every entry for 12h on
   2026-08-14 while those same pools traded green. Pinned by
   `internal/meteora/momentum_test.go`.
+- **Pulse ticket follows live pool depth, both ways.** `liquidity_scaled_ticket`
+  (`dlmm_pipeline.py`) halves a pulse ticket below `PULSE_LIQ_HALF_USD`
+  (default $15k, or unknown depth) and, since 2026-11-30, multiplies it by 1.4
+  at or above `PULSE_LIQ_UP_USD` (default $30k; 0 disables). The upsize only
+  happens on KNOWN depth with a measured price impact whose x1.4 still clears
+  `MAX_PRICE_IMPACT_PCT` (the live gate measured the base size), is floored to
+  what native SOL funds over the reserve and rent allowance, and is still cut by
+  `PULSE_MAX_TICKET_SOL`. `risk_sizing.liq_up` and `liquidity_multiplier` journal
+  it; `dlmm_stats.py --liq-up` judges the cohort (revert on any close < -0.03 SOL,
+  or after >= 15 closes when the mean and its pool-clustered CI upper bound are
+  both < 0).
 - **A sign is not a loss.** The pipeline's pool-cash streak gate
   (`dlmm_pool_cash_gate.py`, reject `pool_cash_two_negative`) counts a close
   only when its proved cash upper bound is at or below

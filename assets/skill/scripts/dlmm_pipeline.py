@@ -1179,39 +1179,89 @@ def pulse_liq_half_usd():
     return value if math.isfinite(value) and value >= 0 else PULSE_LIQ_HALF_USD_DEFAULT
 
 
-def liquidity_scaled_ticket(deploy_sol, candidate, mode):
-    """Halve a pulse ticket on thin or unknown entry liquidity; never below the minimum.
+# Pulse deep-pool upsize (2026-11-30): x PULSE_LIQ_UP_MULT when the live pool
+# liquidity is at least PULSE_LIQ_UP_USD. Deep pools were the only depth band
+# with a positive pool-clustered CI and the thinnest loss tail, while most of
+# the wallet sat idle. Still capped by the cash reserve here and by
+# PULSE_MAX_TICKET_SOL after; it only ever raises a ticket on KNOWN depth.
+# 0 disables. Kill rule: dlmm_stats.py --liq-up.
+PULSE_LIQ_UP_USD_DEFAULT = 30000.0
+PULSE_LIQ_UP_MULT = 1.4
 
-    Returns (ticket, evidence). evidence is None when the rule does not apply
-    (other modes, or the rule disabled); otherwise it is the journal fields for
+
+def pulse_liq_up_usd():
+    """The threshold from PULSE_LIQ_UP_USD; malformed or negative uses the default."""
+    raw = os.environ.get("PULSE_LIQ_UP_USD")
+    if raw is None or raw.strip() == "":
+        return PULSE_LIQ_UP_USD_DEFAULT
+    try:
+        value = float(raw)
+    except ValueError:
+        return PULSE_LIQ_UP_USD_DEFAULT
+    return value if math.isfinite(value) and value >= 0 else PULSE_LIQ_UP_USD_DEFAULT
+
+
+def liquidity_scaled_ticket(deploy_sol, candidate, mode, cash_cap_sol=None):
+    """Scale a pulse ticket by the entry pool's live liquidity.
+
+    Down (R1): halve on thin or unknown liquidity, never below the minimum.
+    Up: x PULSE_LIQ_UP_MULT at or above PULSE_LIQ_UP_USD, never above
+    `cash_cap_sol` (what the wallet can fund over its reserve and rent) and never
+    below the unscaled ticket. PULSE_MAX_TICKET_SOL is applied by the caller.
+
+    Returns (ticket, evidence). evidence is None when no rule applies (other
+    modes, or both rules disabled); otherwise it is the journal fields for
     risk_sizing. Liquidity is the live DexScreener depth of our exact pool that
     predeploy_live_gate_reject recorded, the same value the exit floor reads.
     """
     if mode != "pulse":
         return deploy_sol, None
     threshold = pulse_liq_half_usd()
-    if threshold == 0:
+    up_threshold = pulse_liq_up_usd()
+    if threshold == 0 and up_threshold == 0:
         return deploy_sol, None
     gates = candidate.get("entry_live_gates")
     liquidity = gates.get("pool_liquidity_usd") if isinstance(gates, dict) else None
     if not (isinstance(liquidity, (int, float)) and not isinstance(liquidity, bool)
             and math.isfinite(liquidity) and liquidity >= 0):
         liquidity = None
-    scaled = liquidity is None or liquidity < threshold
+    scaled = threshold > 0 and (liquidity is None or liquidity < threshold)
+    up = (not scaled and up_threshold > 0 and liquidity is not None and liquidity >= up_threshold)
+    # The live gate measured price impact at the BASE ticket. Upsize only when
+    # that impact, scaled linearly to the larger ticket, still clears the gate's
+    # bar; an unmeasured impact never authorizes a larger ticket.
+    impact = gates.get("price_impact_pct") if isinstance(gates, dict) else None
+    impact_ok = (isinstance(impact, (int, float)) and not isinstance(impact, bool) and math.isfinite(impact)
+                 and impact >= 0 and impact * PULSE_LIQ_UP_MULT <= MAX_PRICE_IMPACT_PCT)
+    up_blocked = "price_impact_unmeasured_or_high" if up and not impact_ok else None
+    up = up and impact_ok
     ticket = deploy_sol
     clamped = False
+    multiplier = 1.0
     if scaled:
+        multiplier = 0.5
         minimum = CASH_POLICY['minimum_entry_lamports'] / 1e9
         ticket = round(deploy_sol * 0.5, 2)
         if ticket < minimum:
             # The cut must never turn an entry into a skip.
             ticket = min(deploy_sol, minimum)
             clamped = True
+    elif up:
+        ticket = round(deploy_sol * PULSE_LIQ_UP_MULT, 2)
+        if cash_cap_sol is not None and ticket > cash_cap_sol:
+            # The wallet funds the upsize or nothing: never below the base ticket.
+            ticket = max(deploy_sol, math.floor(cash_cap_sol * 100) / 100)  # floor: never over the cash
+            clamped = True
+        multiplier = round(ticket / deploy_sol, 4) if deploy_sol > 0 else 1.0
+        up = ticket > deploy_sol
     return ticket, {
         "liquidity_scaled": scaled,
         "liquidity_usd": float(liquidity) if liquidity is not None else None,
         "liq_half_usd": threshold,
-        "liquidity_multiplier": 0.5 if scaled else 1.0,
+        "liq_up": up,
+        "liq_up_usd": up_threshold,
+        "liq_up_blocked": up_blocked,
+        "liquidity_multiplier": multiplier,
         "liquidity_clamped": clamped,
         "pre_liquidity_ticket_sol": deploy_sol,
     }
@@ -2373,8 +2423,17 @@ def main():
     # the live gate on purpose: the signal paths only learn the pool's live depth
     # there. Halving lowers the price impact the gate already accepted.
     if risk_sizing is not None:
-        liq_ticket, liq_sizing = liquidity_scaled_ticket(deploy_sol, winner, mode)
+        # The upsize may spend only what the wallet holds over the reserve and
+        # the rent allowance, the same cash rule as the base ticket's check.
+        cash_cap = sol_balance - (CASH_POLICY['native_reserve_lamports']
+                                  + CASH_POLICY['entry_rent_allowance_lamports']) / 1e9
+        liq_ticket, liq_sizing = liquidity_scaled_ticket(deploy_sol, winner, mode, cash_cap_sol=cash_cap)
         if liq_sizing is not None:
+            if liq_sizing["liq_up"]:
+                print(f"Liquidity-scaled ticket: {winner['base_symbol']} pool liquidity "
+                      f"${liq_sizing['liquidity_usd']:,.0f} (x{PULSE_LIQ_UP_MULT} at or above "
+                      f"${liq_sizing['liq_up_usd']:,.0f}) -> {deploy_sol:.2f} -> {liq_ticket:.2f} SOL"
+                      + (" (cash-capped)" if liq_sizing["liquidity_clamped"] else ""))
             if liq_sizing["liquidity_scaled"]:
                 depth = liq_sizing["liquidity_usd"]
                 depth = "unknown" if depth is None else f"${depth:,.0f}"
