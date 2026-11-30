@@ -799,7 +799,7 @@ func (s *Scanner) pollRobinhood(ctx context.Context, mp robinhood.ModeParams, fe
 		return
 	}
 
-	var screened, deduped, holderRejected, secRejected, hqRejected, gmgnEnriched int
+	var screened, deduped, holderRejected, secRejected, hqRejected, gmgnEnriched, storeErrors int
 	rejects := map[string]int{}
 
 	var batch []*robinhood.Candidate
@@ -831,6 +831,9 @@ func (s *Scanner) pollRobinhood(ctx context.Context, mp robinhood.ModeParams, fe
 		}
 		fresh, err := s.seen.MarkIfNewTTL(ctx, poolKey, seenTTL)
 		if err != nil {
+			// Counted into the cycle line: with Redis down every candidate lands here and the
+			// cycle reads passed_screen>0 sent=0 with no other trace (dashboard: seen_store_errors).
+			storeErrors++
 			log.Printf("scanner[%s]: seen store error: %v", mp.Mode, err)
 			continue
 		}
@@ -938,8 +941,8 @@ func (s *Scanner) pollRobinhood(ctx context.Context, mp robinhood.ModeParams, fe
 		}
 	}
 
-	line := fmt.Sprintf("scanner[%s]: cycle done — fetched=%d passed_screen=%d deduped=%d holder_rejected=%d sec_rejected=%d gmgn_rejected=%d gmgn_enriched=%d sent=%d",
-		mp.Mode, len(pools), screened, deduped, holderRejected, secRejected, hqRejected, gmgnEnriched, sent)
+	line := fmt.Sprintf("scanner[%s]: cycle done — fetched=%d passed_screen=%d deduped=%d holder_rejected=%d sec_rejected=%d gmgn_rejected=%d gmgn_enriched=%d sent=%d store_errors=%d",
+		mp.Mode, len(pools), screened, deduped, holderRejected, secRejected, hqRejected, gmgnEnriched, sent, storeErrors)
 	if len(rejects) > 0 {
 		line += " rejects[" + rejectSummary(rejects) + "]"
 	}
@@ -1004,7 +1007,7 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 
 	// Per-poll tally so a quiet cycle logs "scanned N, 0 passed" instead of
 	// nothing — distinguishes "working, nothing qualified" from "API empty".
-	var screened, cooldownBlocked, deduped, momRejected, auditRejected, gmgnRejected, gmgnEnriched, loneHeld, pvpFlagged int
+	var screened, cooldownBlocked, deduped, storeErrors, momRejected, auditRejected, gmgnRejected, gmgnEnriched, loneHeld, pvpFlagged int
 	rejects := map[string]int{}
 
 	// Batch mode: collect every fresh, momentum-passing candidate this cycle and
@@ -1055,6 +1058,9 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		}
 		fresh, err := s.seen.MarkIfNewTTL(ctx, poolKey, seenTTL)
 		if err != nil {
+			// Counted into the cycle line: with Redis down every candidate lands here and the
+			// cycle reads passed_screen>0 sent=0 with no other trace (dashboard: seen_store_errors).
+			storeErrors++
 			log.Printf("scanner[%s]: seen store error: %v", mp.Mode, err)
 			continue
 		}
@@ -1237,8 +1243,8 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		}
 	}
 
-	line := fmt.Sprintf("scanner[%s]: cycle done — fetched=%d passed_screen=%d cooldown_blocked=%d deduped=%d mom_rejected=%d audit_rejected=%d gmgn_rejected=%d gmgn_enriched=%d pvp_flagged=%d lone_held=%d sent=%d",
-		mp.Mode, len(pools), screened, cooldownBlocked, deduped, momRejected, auditRejected, gmgnRejected, gmgnEnriched, pvpFlagged, loneHeld, sent)
+	line := fmt.Sprintf("scanner[%s]: cycle done — fetched=%d passed_screen=%d cooldown_blocked=%d deduped=%d mom_rejected=%d audit_rejected=%d gmgn_rejected=%d gmgn_enriched=%d pvp_flagged=%d lone_held=%d sent=%d store_errors=%d",
+		mp.Mode, len(pools), screened, cooldownBlocked, deduped, momRejected, auditRejected, gmgnRejected, gmgnEnriched, pvpFlagged, loneHeld, sent, storeErrors)
 	if len(rejects) > 0 {
 		line += " rejects[" + rejectSummary(rejects) + "]"
 	}

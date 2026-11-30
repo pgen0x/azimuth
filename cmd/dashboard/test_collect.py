@@ -983,6 +983,50 @@ class BriefTests(unittest.TestCase):
         _,msg=run([row(a,reason='ticket_below_minimum',floor_sol=None) for a in range(150*60,0,-10*60)])
         self.assertIn('last ticket_below_minimum (wallet 0.120 SOL)',msg[0]['message'])
 
+    def test_seen_store_errors_streak(self):
+        def run_with(lines):
+            def run(argv,**kw):
+                if 'cycle done' in argv: return SimpleNamespace(stdout=jlines(lines),returncode=0)
+                return SimpleNamespace(stdout='',returncode=1)
+            return run
+        cyc=lambda screened,errs,mode='pulse': 'scanner[%s]: cycle done — fetched=9 passed_screen=%d deduped=0 sent=0 store_errors=%d'%(mode,screened,errs)
+        failing=[(T-a,cyc(2,2)) for a in range(40*60,0,-5*60)]       # every 5 min for 40 min
+        se=c.seen_store_errors(run_with(failing),T)
+        self.assertEqual((se['cycles'],se['last_errors']),(8,2))
+        units={'units':[{'unit':u,'active':'active','enabled':'enabled'} for u in c.CORE_UNITS],'monitor_tick_age_s':1,'seen_store_errors':se}
+        msg=[a for a in c.brief_alerts(units,{'last_deploy_ts':T},T,{}) if a['code']=='seen_store_errors']
+        self.assertEqual(len(msg),1)
+        self.assertIn('seen store (Redis) failing for 0.7h: 8 cycles screened pools and sent none',msg[0]['message'])
+        # 20 minutes is not 30: no alert yet.
+        se=c.seen_store_errors(run_with([(T-a,cyc(2,2)) for a in range(20*60,0,-5*60)]),T)
+        self.assertEqual([a for a in c.brief_alerts(dict(units,seen_store_errors=se),{'last_deploy_ts':T},T,{}) if a['code']=='seen_store_errors'],[])
+        # A cycle that screened pools and marked them fine ends the streak; idle cycles are no evidence.
+        mixed=[(T-50*60,cyc(2,2)),(T-45*60,cyc(1,0)),(T-30*60,cyc(0,0)),(T-25*60,cyc(3,3)),(T-60,cyc(2,2))]
+        self.assertEqual(c.seen_store_errors(run_with(mixed),T)['since'],T-25*60)
+        self.assertIsNone(c.seen_store_errors(run_with([(T-a,cyc(2,2)) for a in range(90*60,20*60,-5*60)]),T))  # stale
+        self.assertIsNone(c.seen_store_errors(run_with([(T-60,cyc(2,0))]),T))
+        old=[(T-60,'scanner[pulse]: cycle done — fetched=9 passed_screen=2 deduped=0 sent=0')]       # pre-field daemon
+        self.assertIsNone(c.seen_store_errors(run_with(old),T))
+
+    def test_slots_full_phantom_alert_and_wallet_floor_ignores_it(self):
+        units={'units':[{'unit':u,'active':'active','enabled':'enabled'} for u in c.CORE_UNITS],'monitor_tick_age_s':1}
+        skips=self.m/'dlmm_capacity_skips.jsonl'
+        def run(rows_):
+            skips.write_text(''.join(json.dumps(r)+'\n' for r in rows_))
+            out=c.brief_markers(self.m,T)
+            return out,[a for a in c.brief_alerts(units,{'last_deploy_ts':T},T,out) if a['code']=='slots_full_phantom']
+        row=lambda age,api=2,redis=4: dict(ts=T-age,mode='pulse',source='pipeline',reason='slots_full',redis_count=redis,cap=4,api_count=api)
+        out,msg=run([row(a) for a in range(150*60,0,-10*60)])
+        self.assertEqual(len(msg),1)
+        self.assertIn('ALL pulse entries refused for 2.5h: Redis holds 4 of 4 slots but the portfolio API lists 2 of them',msg[0]['message'])
+        self.assertIsNone(out['wallet_floor'])                                     # slot rows are not wallet refusals
+        self.assertEqual(run([row(a) for a in range(90*60,0,-10*60)])[1],[])        # 1.5h: not yet
+        self.assertEqual(run([row(a,api=4) for a in range(150*60,0,-10*60)])[1],[]) # the API agrees: really full
+        agreed=[row(a) for a in range(150*60,60*60,-10*60)]+[row(55*60,api=4)]+[row(a) for a in range(50*60,0,-10*60)]
+        self.assertEqual(run(agreed)[1],[])                                          # an agreeing row restarts it
+        self.assertEqual(run([row(a,api=None) for a in range(150*60,0,-10*60)])[1],[])  # no API count: no evidence
+        self.assertIsNone(run([row(a) for a in range(4*3600,40*60,-10*60)])[0]['slots_phantom'])  # stopped
+
     def test_markers_stale_by_mtime_and_settlement_by_close(self):
         P='P'*40
         for d in c.MARKER_DIRS: (self.m/d).mkdir()

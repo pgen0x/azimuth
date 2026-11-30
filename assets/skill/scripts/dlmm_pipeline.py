@@ -425,13 +425,13 @@ def get_current_active_positions_count():
     except:
         return 0
 
-def get_active_positions_count_for_mode(mode):
-    """Count only positions tagged with the given mode. Untagged positions count as multiday."""
+def active_positions_for_mode(mode):
+    """Active-set members tagged with the given mode. Untagged positions count as multiday."""
     out, _, _ = run_command("redis-cli smembers sol:dlmm:active_positions")
     if not out or out == "(empty set)":
-        return 0
+        return []
     addresses = [a.strip() for a in out.strip().split('\n') if a.strip()]
-    count = 0
+    members = []
     for addr in addresses:
         data_out, _, _ = run_command(f"redis-cli get \"sol:dlmm:position:{addr}\"")
         if data_out and data_out != "(nil)":
@@ -439,18 +439,77 @@ def get_active_positions_count_for_mode(mode):
                 d = json.loads(data_out)
                 pos_mode = d.get("mode", "multiday")
                 if pos_mode == mode:
-                    count += 1
+                    members.append(addr)
             except Exception:
                 pass
         else:
             # No Redis metadata — treat as multiday (legacy positions)
             if mode == "multiday":
-                count += 1
-    return count
+                members.append(addr)
+    return members
+
+
+def get_active_positions_count_for_mode(mode):
+    """Count only positions tagged with the given mode. Untagged positions count as multiday."""
+    return len(active_positions_for_mode(mode))
+
+
+RECONCILE_UNKNOWN_FILE = "dlmm_reconcile_unknown.json"
+RECONCILE_PRUNED_FILE = "dlmm_reconcile_pruned.jsonl"
+UNKNOWN_PRUNE_AFTER_S = 24 * 3600   # RPC "unknown" + absent from the portfolio API this long
+UNKNOWN_PRUNE_MIN_CHECKS = 3        # ... over at least this many reconcile runs
+UNKNOWN_MAX_GAP_S = 6 * 3600        # a longer gap between observations restarts the clock
+
+
+def _read_unknown_state(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            state = json.load(f)
+        return state if isinstance(state, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_unknown_state(path, state):
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        tmp = path + f".{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(state, f)
+        os.replace(tmp, path)
+    except OSError as e:
+        print(f"[reconcile] Warning: unknown-state not saved: {e}")
+
+
+def unknown_absence_verdict(state, addr, now, rpc_live):
+    """Update one position's unknown-absence record; True means prune.
+
+    Called only for positions the portfolio API omits and that are >= 2h old. rpc_live is
+    position_live_onchain's answer: False is proved absence (the caller prunes at once), True
+    proves it is live (record dropped), None is unknown. Only an UNBROKEN run of unknowns, at
+    least UNKNOWN_PRUNE_MIN_CHECKS observations no more than UNKNOWN_MAX_GAP_S apart spanning
+    UNKNOWN_PRUNE_AFTER_S, prunes: a position that RPC cannot read for a day and that the
+    portfolio API never lists is a phantom holding a slot (audit row 9), not a live position."""
+    if rpc_live is not None:
+        state.pop(addr, None)
+        return False
+    rec = state.get(addr)
+    if (not isinstance(rec, dict) or not all(isinstance(rec.get(k), (int, float)) for k in ("first", "last", "checks"))
+            or now - rec["last"] > UNKNOWN_MAX_GAP_S or now < rec["last"]):
+        rec = {"first": now, "last": now, "checks": 0}
+    rec["last"] = now
+    rec["checks"] += 1
+    state[addr] = rec
+    return now - rec["first"] >= UNKNOWN_PRUNE_AFTER_S and rec["checks"] >= UNKNOWN_PRUNE_MIN_CHECKS
 
 
 def reconcile_redis_vs_meteora():
-    """Prune only after RPC proves absence; API omissions are merely candidates."""
+    """Prune only after RPC proves absence; API omissions are merely candidates.
+
+    Also prunes a position RPC has reported "unknown" for an unbroken day while the portfolio
+    API never listed it (unknown_absence_verdict), logged and journaled to
+    memories/dlmm_reconcile_pruned.jsonl. Returns the portfolio API's open-position set, or
+    None when it could not be read."""
     try:
         env_path = os.path.join(PROFILE_DIR, ".env")
         wallet = None
@@ -473,11 +532,20 @@ def reconcile_redis_vs_meteora():
         out, _, _ = run_command("redis-cli smembers sol:dlmm:active_positions")
         active_set = set(a.strip() for a in out.strip().split('\n') if a.strip()) if out and out != "(empty set)" else set()
         now = int(time.time())
-        absence = {}
+        rpc_answer = {}
+        def live(addr):
+            if addr not in rpc_answer:
+                rpc_answer[addr] = position_live_onchain(addr)
+            return rpc_answer[addr]
         def confirmed_absent(addr):
-            if addr not in absence:
-                absence[addr] = position_live_onchain(addr) is False
-            return absence[addr]
+            return live(addr) is False
+        unknown_path = os.path.join(PROFILE_DIR, "memories", RECONCILE_UNKNOWN_FILE)
+        unknown = _read_unknown_state(unknown_path)
+        before_unknown = json.dumps(unknown, sort_keys=True)
+        # A position the API lists, or that left the active set, has no unknown-absence record.
+        for addr in list(unknown):
+            if addr in on_chain or addr not in active_set:
+                unknown.pop(addr, None)
 
         # Remove from active set any position not on-chain (with grace period)
         for addr in active_set - on_chain:
@@ -492,9 +560,22 @@ def reconcile_redis_vs_meteora():
                 print(f"[reconcile] {addr[:20]}... not on-chain but deployed <2h ago — skipping")
                 continue
             if not confirmed_absent(addr):
-                print(f"[reconcile] Retaining {addr[:20]}: RPC has not confirmed absence")
-                continue
-            print(f"[reconcile] Removing RPC-confirmed absent position: {addr[:20]}...")
+                if not unknown_absence_verdict(unknown, addr, now, live(addr)):
+                    print(f"[reconcile] Retaining {addr[:20]}: RPC has not confirmed absence")
+                    continue
+                rec = unknown.pop(addr)
+                hours = (now - rec["first"]) / 3600
+                print(f"[reconcile] Pruning {addr[:20]}...: RPC unknown and absent from the portfolio API "
+                      f"for {hours:.1f}h ({rec['checks']} checks)")
+                try:
+                    with open(os.path.join(PROFILE_DIR, "memories", RECONCILE_PRUNED_FILE), "a", encoding="utf-8") as f:
+                        f.write(json.dumps({"ts": now, "position": addr, "reason": "rpc_unknown_api_absent",
+                                            "first_unknown": rec["first"], "checks": rec["checks"]}) + "\n")
+                except OSError as e:
+                    print(f"[reconcile] Warning: prune not journaled: {e}")
+            else:
+                unknown.pop(addr, None)
+                print(f"[reconcile] Removing RPC-confirmed absent position: {addr[:20]}...")
             run_command(f"redis-cli srem sol:dlmm:active_positions \"{addr}\"")
             for suffix in ("", ":oor_since", ":indicator_blocked_since", ":ai_hold_until"):
                 run_command(f"redis-cli del \"sol:dlmm:position:{addr}{suffix}\"")
@@ -527,8 +608,12 @@ def reconcile_redis_vs_meteora():
                                 pass
                         if now - deployed_at >= 7200 and confirmed_absent(addr):
                             run_command(f"redis-cli del \"{key}\"")
+        if json.dumps(unknown, sort_keys=True) != before_unknown:
+            _write_unknown_state(unknown_path, unknown)
+        return on_chain
     except Exception as e:
         print(f"[reconcile] Warning: {e}")
+        return None
 
 
 def record_deploy_verification(profile, position, mode, verified):
@@ -1448,6 +1533,22 @@ def journal_wallet_skip(mode, reason, balance_sol, floor_sol, path=None):
         print(f"Warning: capacity skip not journaled: {e}")
 
 
+def journal_slots_full(mode, redis_count, cap, api_count, path=None):
+    """One row per slot-cap refusal: Redis says the mode is full. api_count is how many of those
+    positions the portfolio API lists (None when it could not be read). redis_count > api_count
+    for long is a phantom holding a slot (dashboard alert slots_full_phantom). Best-effort."""
+    path = path or os.path.join(PROFILE_DIR, "memories", CAPACITY_SKIPS_FILE)
+    row = {"ts": int(time.time()), "mode": mode, "source": "pipeline", "reason": "slots_full",
+           "redis_count": int(redis_count), "cap": int(cap),
+           "api_count": int(api_count) if api_count is not None else None}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps(row) + "\n")
+    except (OSError, TypeError, ValueError) as e:
+        print(f"Warning: slot skip not journaled: {e}")
+
+
 def defer_capacity_signals(cli, wallet=True):
     """Let Redis-backed signals retry within five minutes after a wallet-only skip."""
     if cli.mode not in ("casual", "multiday", "turnover", "pulse"):
@@ -1558,7 +1659,7 @@ def main():
     print(f"Mode={mode} Timeframe={timeframe} | TVL>=${min_tvl:,.0f} Fee/TVL>={scaled_min_fee:.2f}% Organic>={min_organic:.0f} Mcap>=${min_mcap:,.0f} Holders>={min_holders} MaxPos={max_positions}")
 
     # 1. Hard checks — reconcile Redis vs Meteora API before slot count
-    reconcile_redis_vs_meteora()
+    api_positions = reconcile_redis_vs_meteora()
 
     # Mode-isolated slot count (casual and multiday each have their own budget)
     # Skip slot check on --analyze-only so screening works even when slots are full
@@ -1566,6 +1667,10 @@ def main():
         active_count = get_active_positions_count_for_mode(mode)
         if active_count >= max_positions:
             print(f"Aborting: Max {mode} positions reached ({active_count}/{max_positions})")
+            api_count = None
+            if isinstance(api_positions, set):
+                api_count = sum(1 for a in active_positions_for_mode(mode) if a in api_positions)
+            journal_slots_full(mode, active_count, max_positions, api_count)
             defer_capacity_signals(cli, wallet=False)
             sys.exit(0)
         # Early copy of the executor's deploy check (assertNotRiskPaused): skip the
