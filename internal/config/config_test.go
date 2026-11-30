@@ -30,3 +30,27 @@ func TestPulseMaxBotHoldersPct(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseMaxH24DropPct(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", -50},
+		{"-40", -40},
+		{"-25", -25},
+		{"-99.9", -99.9},
+		{"0", -50},
+		{"25", -50},
+		{"-100", -50},
+		{"-150", -50},
+		{"fifty", -50},
+		{"NaN", -50},
+		{"-Inf", -50},
+	} {
+		t.Setenv("PULSE_MAX_ENTRY_H24_DROP_PCT", tc.value)
+		if got := Load().PulseMaxH24DropPct; got != tc.want {
+			t.Errorf("PULSE_MAX_ENTRY_H24_DROP_PCT=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

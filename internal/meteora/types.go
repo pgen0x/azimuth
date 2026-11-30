@@ -129,6 +129,9 @@ type Candidate struct {
 	// so the pipeline's bots penalty uses the daemon's number. Absent on
 	// other modes.
 	PulseBotBarPct *float64 `json:"pulse_bot_bar_pct,omitempty"`
+	// PulseH24BarPct is the 24h downtrend bar the pipeline must apply to this
+	// pulse candidate (PULSE_MAX_ENTRY_H24_DROP_PCT). Absent on other modes.
+	PulseH24BarPct *float64 `json:"pulse_h24_bar_pct,omitempty"`
 
 	// Deployer wallet from the Jupiter asset record. The pipeline checks it
 	// against the TTL'd sol:dlmm:blocklist:dev:<wallet> Redis key before any

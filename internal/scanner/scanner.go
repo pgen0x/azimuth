@@ -289,6 +289,8 @@ func (s *Scanner) Run(ctx context.Context) {
 		// name=bool pairs. This is the operator's only confirmation of the env.
 		log.Printf("scanner: pulse audit bar (bot_holders_max=%g%%, audit_gate=%v)",
 			s.cfg.PulseMaxBotHoldersPct, s.cfg.EnableAuditGate)
+		log.Printf("scanner: pulse h24 downtrend bar (h24_drop_max=%g%%, applied by the pipeline)",
+			s.cfg.PulseMaxH24DropPct)
 	}
 	if s.cfg.EnableRobinhood || s.cfg.EnableRobinhoodMature || s.cfg.EnableRobinhoodLadder ||
 		s.cfg.EnableRobinhoodStockLadder || s.cfg.EnableRobinhoodPulseLadder ||
@@ -1087,6 +1089,10 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		if mp.Mode == "pulse" && meteora.ValidBotHoldersBar(s.cfg.PulseMaxBotHoldersPct) {
 			bar := s.cfg.PulseMaxBotHoldersPct
 			cand.PulseBotBarPct = &bar
+		}
+		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
+			h24 := s.cfg.PulseMaxH24DropPct
+			cand.PulseH24BarPct = &h24
 		}
 		if s.cfg.EnableAuditGate {
 			if a, ok := meteora.FetchAudit(cand.BaseMint); ok {

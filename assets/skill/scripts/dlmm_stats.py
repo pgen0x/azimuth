@@ -16,6 +16,8 @@ Usage:
   python3 dlmm_stats.py --inventory-shadow
   python3 dlmm_stats.py --bot-band [--since YYYY-MM-DD]
   python3 dlmm_stats.py --two-neg [--since YYYY-MM-DD]
+  python3 dlmm_stats.py --h24 [--since YYYY-MM-DD]
+  python3 dlmm_stats.py --reentry [--since YYYY-MM-DD]
 """
 import argparse
 import json
@@ -251,8 +253,20 @@ def main():
     ap.add_argument("--two-neg", action="store_true",
                     help="Report pulse closes the pre-V5 pool-cash two-loss rule would have blocked, with the "
                          "materiality-floor kill-rule verdict, and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg: only closes on or after this UTC date (YYYY-MM-DD)")
+    ap.add_argument("--h24", action="store_true",
+                    help="Report pulse closes admitted only by the relaxed pulse h24 downtrend bar "
+                         "(PULSE_MAX_ENTRY_H24_DROP_PCT), with the kill-rule verdict, and exit")
+    ap.add_argument("--reentry", action="store_true",
+                    help="Report pulse re-entries <= 6h after a loss-class close on the same mint "
+                         "(measurement for the post-loss cooldown), and exit")
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--reentry: only closes on or after "
+                                    "this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
+
+    if cli.h24 or cli.reentry:
+        from dlmm_cohort_report import h24_report, reentry_report
+        print((h24_report if cli.h24 else reentry_report)(PROFILE_DIR, cli.since, apply_realized))
+        return
 
     if cli.two_neg:
         from dlmm_two_neg_report import report as two_neg_report

@@ -59,6 +59,11 @@ type Config struct {
 	// audit gate rejects a pulse candidate above it. Unset, malformed or out of
 	// range (<= 0 or > 100) keeps 25. Other modes keep their own bar.
 	PulseMaxBotHoldersPct float64
+	// PulseMaxH24DropPct is pulse's 24h downtrend bar (percent change, negative):
+	// the pipeline rejects a pulse candidate whose h24 is below it. Unset,
+	// malformed or outside (-100, 0) keeps -50. Shipped on each pulse candidate
+	// as pulse_h24_bar_pct; other modes keep the pipeline's -25.
+	PulseMaxH24DropPct float64
 	// ReentryShadowPath is the re-entry shadow journal (memories/
 	// dlmm_reentry_shadow.jsonl, shared with dlmm_monitor.py's "close" rows).
 	// The daemon appends a "blocked" row when a pulse pool passed Screen and was
@@ -372,6 +377,15 @@ func getBotHoldersBar(key string) float64 {
 	return meteora.DefaultPulseMaxBotHoldersPct
 }
 
+// getH24DropBar parses a pulse h24 downtrend bar; anything outside (-100, 0)
+// keeps meteora.DefaultPulseMaxH24DropPct.
+func getH24DropBar(key string) float64 {
+	if v := getfloat(key, meteora.DefaultPulseMaxH24DropPct); meteora.ValidH24DropBar(v) {
+		return v
+	}
+	return meteora.DefaultPulseMaxH24DropPct
+}
+
 func getdur(key string, def time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -429,6 +443,7 @@ func loadConfig() Config {
 		SupplyShadowPath:      getenv("SUPPLY_SHADOW_PATH", ""),
 		PulseNearMissFeeFloor: getfloat("PULSE_NEARMISS_FEE_FLOOR", 0.025),
 		PulseMaxBotHoldersPct: getBotHoldersBar("PULSE_MAX_BOT_HOLDERS_PCT"),
+		PulseMaxH24DropPct:    getH24DropBar("PULSE_MAX_ENTRY_H24_DROP_PCT"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),
 		EnablePulse:           getbool("ENABLE_PULSE", false),
