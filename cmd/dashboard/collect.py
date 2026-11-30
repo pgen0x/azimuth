@@ -1485,6 +1485,31 @@ MARKER_DIRS=('dlmm_pending_swaps','dlmm_pending_deploys','dlmm_pending_rent','dl
 MARKER_STALE_S=2*3600
 # A settlement marker that holds every new entry for this long pages (a 2026-11-07 dust proof held them for over a day).
 SETTLEMENT_BLOCK_ALERT_S=30*60
+PENDING_DEPLOY_BLOCK_ALERT_S=30*60   # an unreadable deploy reservation refuses every entry (executor deployPosition)
+WALLET_FLOOR_ALERT_S=2*3600          # pipeline wallet-floor refusals (memories/dlmm_capacity_skips.jsonl) this long
+WALLET_FLOOR_GAP_S=30*60             # a quieter gap than this ends a refusal streak
+
+def reservation_unreadable(q):
+    """Mirror of the executor's deploy gate: a reservation with no usable expiry blocks every entry."""
+    v=q.get('lastValidBlockHeight') if isinstance(q,dict) else None
+    return not (isinstance(v,int) and not isinstance(v,bool))
+
+def wallet_floor_block(memory, now):
+    """The current streak of pipeline wallet-level refusals, if it is still running (last row within
+    WALLET_FLOOR_GAP_S) and no deploy was submitted since it began. None when there is no streak."""
+    rows,_=tail(memory/'dlmm_capacity_skips.jsonl',limit=20000,budget=2*1024*1024)
+    rows=sorted((r for r in rows if r.get('source')=='pipeline' and number(r.get('ts')) and r['ts']<=now),key=lambda r:r['ts'])
+    deployed=last_deploy_ts(memory)
+    if deployed is not None: rows=[r for r in rows if r['ts']>deployed]
+    if not rows or now-rows[-1]['ts']>WALLET_FLOOR_GAP_S: return None
+    start=rows[-1]['ts']
+    for r in reversed(rows[:-1]):
+        if start-r['ts']>WALLET_FLOOR_GAP_S: break
+        start=r['ts']
+    last=rows[-1]
+    return {'since':start,'age_s':round(now-start),'refusals':sum(1 for r in rows if r['ts']>=start),'reason':last.get('reason'),
+            'balance_sol':last.get('balance_sol') if number(last.get('balance_sol')) else None,
+            'floor_sol':last.get('floor_sol') if number(last.get('floor_sol')) else None}
 SETTLEMENT_UNPROVEN_VALUE_MAX_AGE_S=2*3600
 SETTLEMENT_UNPROVEN_VALUE_FLOOR_BPS=100
 DEFAULT_MINIMUM_ENTRY_LAMPORTS=100000000
@@ -1776,7 +1801,7 @@ def brief_markers(memory, now):
         rows,_=read_jsonl(memory/'dlmm_closes.jsonl')
         for r in rows:
             if identifier(r.get('position')) and number(r.get('ts')) and r['position'] not in closed: closed[r['position']]=r['ts']
-    stale={}; total=0; blocking=[]; minimum=None
+    stale={}; total=0; blocking=[]; minimum=None; reservations=[]
     for name in MARKER_DIRS:
         d=memory/name
         if not d.is_dir(): continue
@@ -1794,14 +1819,22 @@ def brief_markers(memory, now):
                     blocking.append({'position':f.stem,'age_s':round(now-born),'state':q.get('state'),'reason':q.get('reason'),
                                      'remaining_value_lamports':q.get('remaining_value_lamports'),
                                      'value_verdict':q.get('value_verdict')})
+            if name=='dlmm_pending_deploys' and now-born>PENDING_DEPLOY_BLOCK_ALERT_S:
+                try: q=read_json(f)
+                except (OSError,ValueError): q=None
+                if reservation_unreadable(q): reservations.append({'file':f.name,'age_s':round(now-born)})
             age=now-born
             if age>MARKER_STALE_S:
                 c=stale.setdefault(name,{'count':0,'oldest_s':0})
                 c['count']+=1; c['oldest_s']=max(c['oldest_s'],round(age))
-    blocking.sort(key=lambda b:-b['age_s'])
-    return {'total':total,'stale':stale,'entries_blocked_by':blocking,
+    blocking.sort(key=lambda b:-b['age_s']); reservations.sort(key=lambda b:-b['age_s'])
+    return {'total':total,'stale':stale,'entries_blocked_by':blocking,'pending_deploy_blocking':reservations,
+            'wallet_floor':wallet_floor_block(memory,now),
             'basis':'Marker files in memories/'+','.join(MARKER_DIRS)+'; age = file mtime (settlement: its queued_at or close ts when older). '
-                    'entries_blocked_by: settlement markers the executor entry gate refuses deploys for, older than %dm.'%(SETTLEMENT_BLOCK_ALERT_S//60)}
+                    'entries_blocked_by: settlement markers the executor entry gate refuses deploys for, older than %dm. '
+                    'pending_deploy_blocking: unreadable deploy reservations (no valid lastValidBlockHeight) older than %dm. '
+                    'wallet_floor: the running streak of pipeline wallet-floor refusals (dlmm_capacity_skips.jsonl) since the last deploy.'
+                    %(SETTLEMENT_BLOCK_ALERT_S//60,PENDING_DEPLOY_BLOCK_ALERT_S//60)}
 
 def _span(s):
     return '%.1fd'%(s/86400) if s>=86400 else '%.1fh'%(s/3600)
@@ -1843,6 +1876,16 @@ def brief_alerts(health, funnel, now, markers=None, mem_min=BRIEF_MEM_MIN_MB):
         flag('entries_blocked_by_settlement','ALL entries refused for %s by settlement %s… (%s%s)%s'%(
             _span(b['age_s']),b['position'][:8],b.get('state') or 'new',' '+b['reason'] if b.get('reason') else '',
             '' if len(blocked)==1 else ' +%d more'%(len(blocked)-1)))
+    held=(markers or {}).get('pending_deploy_blocking') or []
+    if held:
+        flag('entries_blocked_by_pending_deploy','ALL entries refused for %s by unreadable deploy reservation %s (run dlmm_executor.js reconcile-stale-markers --execute)'%(
+            _span(held[0]['age_s']),held[0]['file']))
+    wf=(markers or {}).get('wallet_floor')
+    if wf and wf.get('age_s',0)>=WALLET_FLOOR_ALERT_S:
+        money=' (wallet %.3f SOL < %.3f SOL entry floor)'%(wf['balance_sol'],wf['floor_sol']) if wf.get('balance_sol') is not None and wf.get('floor_sol') is not None \
+            else ' (wallet %.3f SOL)'%wf['balance_sol'] if wf.get('balance_sol') is not None else ''
+        flag('entries_blocked_by_wallet_floor','ALL entries refused for %s by the wallet SOL floor: %d refusals, last %s%s'%(
+            _span(wf['age_s']),wf.get('refusals') or 0,wf.get('reason') or 'wallet_floor',money))
     return a
 
 def last_deploy_ts(memory):

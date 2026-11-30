@@ -943,6 +943,46 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(len(msg),1)
         self.assertIn('ALL entries refused for 3.0h by settlement BBBBBBBB… (deferred settlement_inventory_unproven)',msg[0]['message'])
 
+    def test_entries_blocked_by_pending_deploy_alert(self):
+        d=self.m/'dlmm_pending_deploys'; d.mkdir()
+        units={'units':[{'unit':u,'active':'active','enabled':'enabled'} for u in c.CORE_UNITS],'monitor_tick_age_s':1}
+        def put(name,body,age):
+            f=d/(name+'.json'); f.write_text(body); os.utime(f,(T-age,T-age))
+        def codes(): return [a for a in c.brief_alerts(units,{'last_deploy_ts':T},T,c.brief_markers(self.m,T)) if a['code']=='entries_blocked_by_pending_deploy']
+        put('valid',json.dumps({'position':'P','signature':'s','lastValidBlockHeight':100}),3*3600)  # lingers after a deploy; not blocking
+        put('young','{torn',20*60)                                                                  # not 30m yet
+        self.assertEqual(codes(),[])
+        put('torn','{torn',3*3600)
+        msg=codes()
+        self.assertEqual(len(msg),1)
+        self.assertIn('ALL entries refused for 3.0h by unreadable deploy reservation torn.json',msg[0]['message'])
+        self.assertIn('reconcile-stale-markers --execute',msg[0]['message'])
+        for bad in ('{}','[]',json.dumps({'lastValidBlockHeight':True}),json.dumps({'lastValidBlockHeight':'100'})):
+            os.unlink(d/'torn.json'); put('torn',bad,3*3600)
+            self.assertEqual(len(codes()),1,bad)
+
+    def test_entries_blocked_by_wallet_floor_alert(self):
+        units={'units':[{'unit':u,'active':'active','enabled':'enabled'} for u in c.CORE_UNITS],'monitor_tick_age_s':1}
+        skips=self.m/'dlmm_capacity_skips.jsonl'
+        def run(rows_, deploys=()):
+            skips.write_text(''.join(json.dumps(r)+'\n' for r in rows_))
+            rows(self.m/'dlmm_transactions.jsonl',[dict(ts=t,kind='deploy') for t in deploys])
+            out=c.brief_markers(self.m,T)
+            return out['wallet_floor'],[a for a in c.brief_alerts(units,{'last_deploy_ts':T},T,out) if a['code']=='entries_blocked_by_wallet_floor']
+        row=lambda age,**k: dict(dict(ts=T-age,mode='pulse',source='pipeline',reason='wallet_floor',balance_sol=0.12,floor_sol=0.165),**k)
+        streak=[row(a) for a in range(150*60,0,-10*60)]          # every 10 min for 2.5h, last 10 min ago
+        wf,msg=run(streak)
+        self.assertEqual((wf['refusals'],len(msg)),(15,1))
+        self.assertIn('ALL entries refused for 2.5h by the wallet SOL floor: 15 refusals, last wallet_floor (wallet 0.120 SOL < 0.165 SOL entry floor)',msg[0]['message'])
+        self.assertEqual(run([row(a) for a in range(90*60,0,-10*60)])[1],[])                  # 1.5h: not yet
+        self.assertIsNone(run([row(a) for a in range(4*3600,40*60,-10*60)])[0])               # stopped 40 min ago
+        self.assertEqual(run(streak,deploys=[T-60*60])[1],[])                                 # a deploy since restarts it
+        gap=[row(a) for a in range(5*3600,3*3600,-10*60)]+[row(a) for a in range(100*60,0,-10*60)]
+        self.assertEqual(run(gap)[1],[])                                                      # a 30m+ gap ends a streak
+        self.assertEqual(run([row(a,source='daemon') for a in range(150*60,0,-10*60)])[1],[])  # pipeline rows only
+        _,msg=run([row(a,reason='ticket_below_minimum',floor_sol=None) for a in range(150*60,0,-10*60)])
+        self.assertIn('last ticket_below_minimum (wallet 0.120 SOL)',msg[0]['message'])
+
     def test_markers_stale_by_mtime_and_settlement_by_close(self):
         P='P'*40
         for d in c.MARKER_DIRS: (self.m/d).mkdir()

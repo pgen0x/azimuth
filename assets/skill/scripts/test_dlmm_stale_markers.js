@@ -177,6 +177,79 @@ assert.throws(() => parseArgs(["--force"]), /Usage/);
   const young = await reconcileStaleMarkers({ now: NOW }, { ...deps, closedAt: () => NOW - 30 * 86400 });
   assert.equal(young.markers.find(r => r.marker === "dlmm_settlements/Y.json").resolution, "younger_than_24h");
 
+  // Unreadable deploy reservations: archived only when old enough AND the wallet's history
+  // since the file's mtime shows no landed deploy; any doubt keeps them.
+  {
+    const r = m.classifyUnreadableReservation;
+    assert.equal(r({ ageS: NaN, landed: false }).resolution, "age_unknown");
+    assert.equal(r({ ageS: m.UNREADABLE_RESERVATION_MIN_AGE_S - 1, landed: false }).resolution, "unreadable_reservation_young");
+    assert.equal(r({ ageS: m.UNREADABLE_RESERVATION_MIN_AGE_S, landed: false }).action, "archive");
+    assert.equal(r({ ageS: 3600, landed: true }).resolution, "deploy_landed_after_reservation");
+    for (const landed of [null, undefined]) assert.equal(r({ ageS: 3600, landed }).resolution, "history_unmeasured");
+    for (const bad of [null, [], {}, { lastValidBlockHeight: "1" }, { signature: "s" }]) assert.ok(m.unreadableReservation(bad));
+    assert.ok(!m.unreadableReservation({ lastValidBlockHeight: 5 }));
+
+    const res = fs.mkdtempSync(path.join(os.tmpdir(), "stale-reservation-"));
+    const put2 = (file, body, ageS) => {
+      fs.mkdirSync(path.join(res, "dlmm_pending_deploys"), { recursive: true });
+      const f = path.join(res, "dlmm_pending_deploys", file);
+      fs.writeFileSync(f, body);
+      fs.utimesSync(f, NOW - ageS, NOW - ageS);
+    };
+    put2("TORN.json", "{torn", 3600);
+    put2("OLDFIELD.json", JSON.stringify({ position: "P", signature: "s" }), 3600);
+    put2("FRESH.json", "{torn", 60);
+    const asked = [];
+    const rdeps = { ...deps, memoriesDir: res, deployLandedSince: async since => { asked.push(Math.round(since)); return false; } };
+    const dryRes = await reconcileStaleMarkers({ now: NOW }, rdeps);
+    const rb = Object.fromEntries(dryRes.markers.map(x => [x.marker, x]));
+    assert.equal(rb["dlmm_pending_deploys/TORN.json"].resolution, "unreadable_reservation_no_deploy_landed");
+    assert.equal(rb["dlmm_pending_deploys/OLDFIELD.json"].action, "archive");
+    assert.equal(rb["dlmm_pending_deploys/FRESH.json"].resolution, "unreadable_reservation_young");
+    assert.deepEqual(asked.sort(), [NOW - 3600, NOW - 3600]); // asked from each file's mtime; never for the young one
+    assert.ok(fs.existsSync(path.join(res, "dlmm_pending_deploys", "TORN.json"))); // a dry run moves nothing
+    const landed = await reconcileStaleMarkers({ now: NOW }, { ...rdeps, deployLandedSince: async () => true });
+    assert.equal(landed.markers.find(x => x.marker === "dlmm_pending_deploys/TORN.json").resolution, "deploy_landed_after_reservation");
+    const blind = await reconcileStaleMarkers({ now: NOW }, { ...rdeps, deployLandedSince: async () => null });
+    assert.equal(blind.markers.find(x => x.marker === "dlmm_pending_deploys/TORN.json").resolution, "history_unmeasured");
+    const noDep = await reconcileStaleMarkers({ now: NOW }, { ...rdeps, deployLandedSince: undefined });
+    assert.equal(noDep.markers.find(x => x.marker === "dlmm_pending_deploys/TORN.json").resolution, "history_unmeasured");
+    const exec = await reconcileStaleMarkers({ execute: true, now: NOW }, rdeps);
+    assert.equal(exec.archived, 2);
+    assert.ok(!fs.existsSync(path.join(res, "dlmm_pending_deploys", "TORN.json")));
+    assert.ok(fs.existsSync(path.join(res, "archive", "markers", "dlmm_pending_deploys", "TORN.json")));
+    const note = JSON.parse(fs.readFileSync(path.join(res, "archive", "markers", "dlmm_pending_deploys", "TORN.json.resolution.json"), "utf8"));
+    assert.equal(note.deploy_landed_since, false);
+    assert.ok(fs.existsSync(path.join(res, "dlmm_pending_deploys", "FRESH.json")));
+    fs.rmSync(res, { recursive: true, force: true });
+  }
+
+  // deployLandedSince over a fake connection: only a successful DLMM transaction that funds a
+  // new account after the reservation counts; anything it cannot read is unmeasured.
+  {
+    const PROGRAM = "DLMMprogram", SINCE = NOW - 3600;
+    const tx = (keys, pre, post) => ({ meta: { preBalances: pre, postBalances: post },
+      transaction: { message: { accountKeys: keys.map(k => ({ pubkey: k })) } } });
+    const conn = (sigs, txs) => ({
+      getSignaturesForAddress: async (_, { before }) => (before ? [] : sigs),
+      getParsedTransactions: async list => list.map(sig => txs[sig]) });
+    const run = (sigs, txs) => m.deployLandedSince(conn(sigs, txs), "W", SINCE, PROGRAM);
+    const after = (signature, err = null) => ({ signature, blockTime: SINCE + 60, err });
+    const deployTx = tx(["W", "POS", PROGRAM], [1e9, 0], [9e8, 5e7]);
+    const closeTx = tx(["W", "POS", PROGRAM], [1e9, 5e7], [1.05e9, 0]);
+    const swapTx = tx(["W", "ATA", "JUP"], [1e9, 0], [9e8, 2e6]);
+    assert.equal(await run([], {}), false);                                        // nothing since
+    assert.equal(await run([after("c"), after("s")], { c: closeTx, s: swapTx }), false);
+    assert.equal(await run([after("c"), after("d")], { c: closeTx, d: deployTx }), true);
+    assert.equal(await run([after("d", { InstructionError: [0, "x"] })], { d: deployTx }), false); // failed tx
+    assert.equal(await run([{ signature: "old", blockTime: SINCE - 600, err: null }], { old: deployTx }), false);
+    assert.equal(await run([{ signature: "x", blockTime: null, err: null }], {}), null);
+    assert.equal(await run([after("gone")], { gone: null }), null);
+    const many = Array.from({ length: 100 }, (_, i) => after("t" + i));
+    const paging = { getSignaturesForAddress: async () => many, getParsedTransactions: async () => [] };
+    assert.equal(await m.deployLandedSince(paging, "W", SINCE, PROGRAM), null);    // window too long to read
+  }
+
   fs.rmSync(mem, { recursive: true, force: true });
   console.log("test_dlmm_stale_markers: ok");
 })().catch(err => { console.error(err); process.exit(1); });

@@ -296,6 +296,35 @@ class CandidateWatchTests(unittest.TestCase):
              contextlib.redirect_stdout(io.StringIO()):
             pipeline.main()
 
+    def test_wallet_floor_skip_is_journaled(self):
+        params = dict(MIN_TVL_USD=10000, MIN_FEE_TVL_24H=1, MIN_ORGANIC_SCORE=60,
+                      MIN_MCAP_USD=150000, MIN_HOLDERS=100, MAX_POSITIONS=4)
+        journal = self.profile / 'memories' / pipeline.CAPACITY_SKIPS_FILE
+        with patch.object(pipeline, 'PROFILE_DIR', str(self.profile)), \
+             patch.object(pipeline.sys, 'argv', ['pipeline', '--mode', 'pulse',
+                                                '--from-batch', json.dumps([candidate()])]), \
+             patch.object(pipeline, 'load_soul_dlmm_params', return_value=params), \
+             patch.object(pipeline, 'reconcile_redis_vs_meteora'), \
+             patch.object(pipeline, 'get_active_positions_count_for_mode', return_value=0), \
+             patch.object(pipeline, 'risk_pause_refusal', return_value=None, create=True), \
+             patch.object(pipeline, 'get_wallet_sol_balance', return_value=0.05), \
+             patch.object(pipeline, 'defer_capacity_signals') as deferred, \
+             patch.dict(os.environ, {'DRY_RUN': 'false'}), \
+             contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaises(SystemExit) as stopped:
+                pipeline.main()
+        self.assertEqual(stopped.exception.code, 0)
+        deferred.assert_called_once()
+        rows = [json.loads(l) for l in journal.read_text().splitlines()]
+        self.assertEqual(len(rows), 1)
+        self.assertEqual((rows[0]['source'], rows[0]['mode'], rows[0]['reason'], rows[0]['balance_sol']),
+                         ('pipeline', 'pulse', 'wallet_floor', 0.05))
+        self.assertGreater(rows[0]['floor_sol'], 0.05)
+        # Unwritable journal: a warning, never a crash.
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            pipeline.journal_wallet_skip('pulse', 'wallet_floor', 0.05, 0.165, path=str(self.profile / 'nope' / '\0bad'))
+        self.assertIn('capacity skip not journaled', out.getvalue())
+
     def test_scanner_watch_collected_without_pipeline_or_rejection(self):
         rejects = self.profile / 'rejects.jsonl'
         rejects.write_text('')
