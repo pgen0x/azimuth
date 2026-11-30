@@ -35,7 +35,7 @@ func TestPulseNearMissJournaledOncePerTTL(t *testing.T) {
 		TokenY:     meteora.Token{Address: meteora.SolMint, Symbol: "SOL", OrganicScore: 99},
 		DlmmParams: meteora.DlmmParams{BinStep: 100},
 	}
-	if _, reason := meteora.Screen(pool, meteora.Pulse); !strings.HasPrefix(reason, "fee/active-TVL") {
+	if _, reason := meteora.Screen(pool, oldPulse); !strings.HasPrefix(reason, "fee/active-TVL") {
 		t.Fatalf("fixture must fail only on fee/active-TVL, got %q", reason)
 	}
 	discovery, err := json.Marshal(map[string]any{"data": []meteora.Pool{pool}})
@@ -79,7 +79,7 @@ func TestPulseNearMissJournaledOncePerTTL(t *testing.T) {
 		return out
 	}
 
-	s.pollMode(context.Background(), meteora.Pulse)
+	s.pollMode(context.Background(), oldPulse)
 	got := rows()
 	if len(got) != 1 {
 		t.Fatalf("first cycle wrote %d rows, want 1", len(got))
@@ -92,13 +92,13 @@ func TestPulseNearMissJournaledOncePerTTL(t *testing.T) {
 	}
 
 	clock = clock.Add(time.Minute) // next cycle, inside PULSE_SEEN_TTL
-	s.pollMode(context.Background(), meteora.Pulse)
+	s.pollMode(context.Background(), oldPulse)
 	if n := len(rows()); n != 1 {
 		t.Fatalf("second cycle wrote again: %d rows, want 1", n)
 	}
 
 	clock = clock.Add(2 * time.Hour) // past the TTL: the pool may be journaled again
-	s.pollMode(context.Background(), meteora.Pulse)
+	s.pollMode(context.Background(), oldPulse)
 	if n := len(rows()); n != 2 {
 		t.Fatalf("after TTL got %d rows, want 2", n)
 	}
@@ -121,5 +121,13 @@ func TestSupplyShadowWriteErrorIgnored(t *testing.T) {
 		FeeActiveTVLRatio: 0.03, VolumeWindow: 912, Volatility: 4.3,
 		TokenX: meteora.Token{Address: "m", OrganicScore: 65, MarketCap: 412_000, Holders: 1_200, Verified: &verified},
 		TokenY: meteora.Token{Address: meteora.SolMint, OrganicScore: 99}, DlmmParams: meteora.DlmmParams{BinStep: 100},
-	}, meteora.Pulse)
+	}, oldPulse)
 }
+
+// oldPulse pins the pre-2026-11-30 0.05 fee bar: these shadow fixtures sit between the old bar
+// and the old 0.025 floor.
+var oldPulse = func() meteora.ModeParams {
+	p := meteora.Pulse
+	p.MinFeeActiveTVL = meteora.PulseOldMinFeeActiveTVL
+	return p
+}()

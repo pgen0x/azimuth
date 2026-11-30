@@ -54,3 +54,30 @@ func TestPulseMaxH24DropPct(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseMinFeeActiveTVL(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 0.025},      // unset: the new default
+		{"0.025", 0.025}, //
+		{"0.04", 0.04},
+		{"1", 1},
+		{"0.05", 0.05},
+		{"oops", 0.05}, // malformed: the old, stricter bar, never looser
+		{"0", 0.05},
+		{"-0.01", 0.05},
+		{"1.5", 0.05},
+		{"NaN", 0.05},
+	} {
+		t.Setenv("PULSE_MIN_FEE_ACTIVE_TVL", tc.value)
+		if got := Load().PulseMinFeeActiveTVL; got != tc.want {
+			t.Errorf("PULSE_MIN_FEE_ACTIVE_TVL=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+	t.Setenv("PULSE_NEARMISS_FEE_FLOOR", "")
+	if got := Load().PulseNearMissFeeFloor; got != 0.0125 {
+		t.Errorf("near-miss floor default = %v, want 0.0125 (half the new bar)", got)
+	}
+}

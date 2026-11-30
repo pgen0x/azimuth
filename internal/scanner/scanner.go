@@ -268,7 +268,13 @@ func (s *Scanner) modes() []meteora.ModeParams {
 	// trending vs turnover's 30m fee-sorted full universe), so the two modes
 	// surface largely disjoint pools — running both is the point.
 	if s.cfg.EnablePulse {
-		out = append(out, meteora.Pulse)
+		pulse := meteora.Pulse
+		if meteora.ValidFeeActiveTVLBar(s.cfg.PulseMinFeeActiveTVL) {
+			// The bar drives both Screen and the discovery filter_by (buildFilters), so the API
+			// prefilter follows it; the supply shadow widens only below it (PULSE_NEARMISS_FEE_FLOOR).
+			pulse.MinFeeActiveTVL = s.cfg.PulseMinFeeActiveTVL
+		}
+		out = append(out, pulse)
 	}
 	return out
 }
@@ -289,6 +295,8 @@ func (s *Scanner) Run(ctx context.Context) {
 		// name=bool pairs. This is the operator's only confirmation of the env.
 		log.Printf("scanner: pulse audit bar (bot_holders_max=%g%%, audit_gate=%v)",
 			s.cfg.PulseMaxBotHoldersPct, s.cfg.EnableAuditGate)
+		log.Printf("scanner: pulse fee bar (fee_active_tvl_min=%g%%, nearmiss_floor=%g%%)",
+			s.cfg.PulseMinFeeActiveTVL, s.cfg.PulseNearMissFeeFloor)
 		log.Printf("scanner: pulse h24 downtrend bar (h24_drop_max=%g%%, applied by the pipeline)",
 			s.cfg.PulseMaxH24DropPct)
 	}
@@ -1095,6 +1103,13 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		if mp.Mode == "pulse" && meteora.ValidBotHoldersBar(s.cfg.PulseMaxBotHoldersPct) {
 			bar := s.cfg.PulseMaxBotHoldersPct
 			cand.PulseBotBarPct = &bar
+		}
+		if mp.Mode == "pulse" {
+			feeBar := mp.MinFeeActiveTVL
+			cand.PulseFeeBarPct = &feeBar
+			if p.FeeActiveTVLRatio < meteora.PulseOldMinFeeActiveTVL {
+				cand.FeeGate = &meteora.FeeGate{BelowOldBar: true, Ratio: p.FeeActiveTVLRatio}
+			}
 		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct

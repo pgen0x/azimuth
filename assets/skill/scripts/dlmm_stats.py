@@ -17,6 +17,7 @@ Usage:
   python3 dlmm_stats.py --bot-band [--since YYYY-MM-DD]
   python3 dlmm_stats.py --two-neg [--since YYYY-MM-DD]
   python3 dlmm_stats.py --h24 [--since YYYY-MM-DD]
+  python3 dlmm_stats.py --fee-gate [--since YYYY-MM-DD]
   python3 dlmm_stats.py --reentry [--since YYYY-MM-DD]
 """
 import argparse
@@ -256,12 +257,21 @@ def main():
     ap.add_argument("--h24", action="store_true",
                     help="Report pulse closes admitted only by the relaxed pulse h24 downtrend bar "
                          "(PULSE_MAX_ENTRY_H24_DROP_PCT), with the kill-rule verdict, and exit")
+    ap.add_argument("--fee-gate", action="store_true",
+                    help="Report pulse closes admitted below the old 0.05 fee/active-TVL bar "
+                         "(PULSE_MIN_FEE_ACTIVE_TVL), with the kill-rule verdict and the overlap with "
+                         "the h24 and two-neg cohorts, and exit")
     ap.add_argument("--reentry", action="store_true",
                     help="Report pulse re-entries <= 6h after a loss-class close on the same mint "
                          "(measurement for the post-loss cooldown), and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--reentry: only closes on or after "
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry: only closes on or after "
                                     "this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
+
+    if cli.fee_gate:
+        from dlmm_fee_gate import fee_gate_report
+        print(fee_gate_report(PROFILE_DIR, cli.since, apply_realized))
+        return
 
     if cli.h24 or cli.reentry:
         from dlmm_cohort_report import h24_report, reentry_report

@@ -25,8 +25,8 @@ func TestNearMissFee(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			p := pulsePool()
 			tt.mutate(&p)
-			if _, ok := NearMissFee(p, Pulse, tt.floor); ok != tt.want {
-				_, reason := Screen(p, Pulse)
+			if _, ok := NearMissFee(p, oldPulse, tt.floor); ok != tt.want {
+				_, reason := Screen(p, oldPulse)
 				t.Fatalf("NearMissFee = %v, want %v (Screen reason %q)", ok, tt.want, reason)
 			}
 		})
@@ -42,11 +42,11 @@ func TestNearMissFee(t *testing.T) {
 // The supply shadow widens ONLY the query's fee/active-TVL bar, and only
 // downward; Screen keeps the real bar either way.
 func TestBuildFiltersSupplyShadowPrefilter(t *testing.T) {
-	off := buildFilters(Pulse)
+	off := buildFilters(oldPulse)
 	if !strings.Contains(off, "fee_active_tvl_ratio>=0.050") {
 		t.Fatalf("shadow off must keep the gate's bar: %s", off)
 	}
-	on := Pulse
+	on := oldPulse
 	on.PrefilterFeeActiveTVL = 0.025
 	got := buildFilters(on)
 	if !strings.Contains(got, "fee_active_tvl_ratio>=0.025") || strings.Contains(got, "fee_active_tvl_ratio>=0.050") {
@@ -55,7 +55,7 @@ func TestBuildFiltersSupplyShadowPrefilter(t *testing.T) {
 	if strings.Replace(got, "0.025", "0.050", 1) != off {
 		t.Fatalf("shadow must change only the fee/active-TVL clause\non:  %s\noff: %s", got, off)
 	}
-	above := Pulse
+	above := oldPulse
 	above.PrefilterFeeActiveTVL = 0.08
 	if buildFilters(above) != off {
 		t.Fatal("a prefilter above the gate must never tighten the query")

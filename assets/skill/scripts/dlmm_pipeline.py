@@ -24,6 +24,7 @@ from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_rej
 from dlmm_reentry_shadow import record_reentry_blocked
 from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
+from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag
 from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
 from dlmm_reentry_tag import reentry_tag
 
@@ -97,14 +98,15 @@ MODE_DEFAULTS = {
     # Mirrors the daemon's pulse screen (internal/meteora/screen.go
     # Pulse). Same TVL/mcap/holder band as turnover, but sampled through a
     # 5m trending window instead of a 30m fee-sorted one, so it surfaces pools
-    # turnover never sees. Its fee bar is fee/ACTIVE-tvl >= 0.05 for that 5m
-    # window; MIN_FEE_TVL_24H carries the same number so the printed header and
-    # the 5m entry of TIMEFRAME_SCREENING_SCALES agree.
+    # turnover never sees. Its fee bar is fee/ACTIVE-tvl >= PULSE_MIN_FEE_ACTIVE_TVL
+    # (default 0.025 since 2026-11-30, was 0.05) for that 5m window; MIN_FEE_TVL_24H
+    # carries the same number (dlmm_fee_gate.pulse_fee_bar, same parse as the Go
+    # config) so the printed header and the 5m entry of TIMEFRAME_SCREENING_SCALES agree.
     # Signals arrive via --from-batch, which skips discovery/screen entirely —
     # these values only drive the header, the timeframe and the slot budget.
     "pulse": {
         "MIN_TVL_USD": 10000.0,
-        "MIN_FEE_TVL_24H": 0.05,
+        "MIN_FEE_TVL_24H": pulse_fee_bar(),
         "MIN_MCAP_USD": 150000.0,
         "MIN_HOLDERS": 500,
         "TIMEFRAME": "5m",
@@ -2560,8 +2562,13 @@ def main():
                              "volatility", "mcap", "holders", "tvl", "fee_pct",
                              "volume_tvl_ratio", "swap_count", "unique_traders",
                              "bot_holders_pct", "global_fees_sol", "bin_step",
-                             "entry_live_gates", "pool_cash_gate", "downtrend_gate", "reentry") if winner.get(key) is not None})
+                             "entry_live_gates", "pool_cash_gate", "downtrend_gate", "reentry", "fee_gate")
+                             if winner.get(key) is not None})
     if mode == "pulse":
+        # Below the old 0.05 fee bar: the PULSE_MIN_FEE_ACTIVE_TVL kill-rule cohort
+        # (dlmm_stats.py --fee-gate). The daemon tags the candidate; fill it in if it did not.
+        if "fee_gate" not in entry_context["signal"] and fee_gate_tag(winner):
+            entry_context["signal"]["fee_gate"] = fee_gate_tag(winner)
         # Bot-holder band of this entry, for the PULSE_MAX_BOT_HOLDERS_PCT kill
         # rule (dlmm_stats.py --bot-band). The monitor copies `signal` onto the close.
         entry_context["signal"]["audit"] = bot_audit_tag(winner)

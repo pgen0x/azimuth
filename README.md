@@ -547,6 +547,7 @@ All daemon config is via environment (see `.env.example`):
 | `ENABLE_AUDIT_GATE` | Jupiter token-audit gate: rejects >30% bot holders (pulse: above `PULSE_MAX_BOT_HOLDERS_PCT`), ships bot % + global fees in the signal (fails open) |
 | `PULSE_MAX_ENTRY_H24_DROP_PCT` | Pulse 24h downtrend bar applied by the pipeline (default -50; other modes keep -25, h6 unchanged; invalid or outside (-100, 0) keeps -50). Kill rule: `dlmm_stats.py --h24` |
 | `PULSE_MAX_BOT_HOLDERS_PCT` | Pulse bot-holder bar for the audit gate and the pipeline's bots penalty (default 25; invalid or outside (0, 100] keeps 25). `dlmm_stats.py --bot-band` reports the 25-30 band against its kill rule |
+| `PULSE_MIN_FEE_ACTIVE_TVL` | Pulse 5m fee/active-TVL bar for the screen and the discovery prefilter (default 0.025; malformed or outside (0, 1] falls back to 0.05). `dlmm_stats.py --fee-gate` judges the entries below the old 0.05 bar against its kill rule |
 | `ENABLE_PVP_CHECK` | same-symbol rival detection: flags candidates contested by an established token with its own live DLMM pool — advisory `is_pvp` + rival stats, never rejects (fails open) |
 | `LONE_MIN_SCORE` | Conviction floor for single-candidate batches (degen score 0–100, default 50, 0 disables) |
 
