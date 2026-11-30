@@ -1425,6 +1425,27 @@ def run_entry_audit(base_mint, runner=subprocess.run, script=None):
     return "UNKNOWN", str(out.get("reason") or "no verdict")
 
 
+CAPACITY_SKIPS_FILE = "dlmm_capacity_skips.jsonl"
+
+
+def journal_wallet_skip(mode, reason, balance_sol, floor_sol, path=None):
+    """One row per wallet-level entry refusal (native SOL below the entry floor).
+
+    These skips also re-arm sol:dlmm:capacity:wallet, which makes the daemon stop
+    scanning, so without this journal the starvation is silent: the dashboard alert
+    entries_blocked_by_wallet_floor reads it. Best-effort; never blocks the exit."""
+    path = path or os.path.join(PROFILE_DIR, "memories", CAPACITY_SKIPS_FILE)
+    row = {"ts": int(time.time()), "mode": mode, "source": "pipeline", "reason": reason,
+           "balance_sol": round(float(balance_sol), 9) if balance_sol is not None else None,
+           "floor_sol": round(float(floor_sol), 9) if floor_sol is not None else None}
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "a", encoding="utf-8") as out:
+            out.write(json.dumps(row) + "\n")
+    except (OSError, TypeError, ValueError) as e:
+        print(f"Warning: capacity skip not journaled: {e}")
+
+
 def defer_capacity_signals(cli, wallet=True):
     """Let Redis-backed signals retry within five minutes after a wallet-only skip."""
     if cli.mode not in ("casual", "multiday", "turnover", "pulse"):
@@ -1562,6 +1583,7 @@ def main():
     entry_floor = sum(CASH_POLICY[key] for key in ("native_reserve_lamports", "entry_rent_allowance_lamports", "minimum_entry_lamports")) / 1e9
     if sol_balance < entry_floor and os.environ.get("DRY_RUN") != "true":
         print(f"[SKIP] Wallet {sol_balance:.3f} SOL < {entry_floor:.3f} SOL entry minimum including reserve and rent")
+        journal_wallet_skip(mode, "wallet_floor", sol_balance, entry_floor)
         defer_capacity_signals(cli)
         sys.exit(0)
     ticket_cap = max_ticket_sol()
@@ -1574,12 +1596,14 @@ def main():
     # the third turnover ticket under the 0.10 SOL floor and starves the mode out.
     if (deploy_sol <= 0 or deploy_sol < 0.10) and not cli.analyze_only:
         print(f"Aborting: deploy amount {deploy_sol:.3f} SOL below 0.10 SOL minimum (wallet {sol_balance:.3f} SOL)")
+        journal_wallet_skip(mode, "ticket_below_minimum", sol_balance, None)
         defer_capacity_signals(cli)
         sys.exit(0)
     min_required = deploy_sol + (CASH_POLICY['native_reserve_lamports']
                                  + CASH_POLICY['entry_rent_allowance_lamports']) / 1e9
     if sol_balance < min_required and not cli.analyze_only:
         print(f"Aborting: Insufficient SOL balance ({sol_balance:.3f} SOL < {min_required:.3f} SOL required)")
+        journal_wallet_skip(mode, "insufficient_balance", sol_balance, min_required)
         defer_capacity_signals(cli)
         sys.exit(0)
 

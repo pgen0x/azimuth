@@ -15,6 +15,11 @@
 // 24h whose remaining value cannot pay a base fee is retired the same way, so
 // the dust rules own the mint instead of a 15-minute retry that can never win.
 //
+// An UNREADABLE deploy reservation (torn JSON, or no valid lastValidBlockHeight)
+// has no expiry to wait for and refuses every entry. It is archived once it is at
+// least 15 minutes old and the wallet's finalized history since the file's mtime
+// shows no landed deploy (deps.deployLandedSince); any doubt keeps it.
+//
 // Archive, never delete: files move to memories/archive/markers/<dir>/ with a
 // <file>.resolution.json note beside them. RPC, quotes and locks are injected
 // (deps), so every rule is testable offline. A dry run writes nothing.
@@ -29,6 +34,8 @@ const SETTLEMENT_DUST_MAX_LAMPORTS = 5000n;
 // inside the quiet part of that window so the monitor is not mid-attempt.
 const SETTLEMENT_QUIET_S = 800;
 const DUST_REASONS = ["swap_no_route", "net_recovery_below_floor"];
+
+const UNREADABLE_RESERVATION_MIN_AGE_S = 15 * 60;
 
 const keep = (why, extra = {}) => ({ action: "keep", resolution: why, ...extra });
 const archive = (why, extra = {}) => ({ action: "archive", resolution: why, ...extra });
@@ -53,6 +60,19 @@ function classifySignature({ dir, marker, finalizedHeight, status, positionExist
     return keep(positionExists === true ? "close_landed_position_open" : "position_unmeasured");
   }
   return archive(outcome);
+}
+
+function unreadableReservation(marker) {
+  return !marker || typeof marker !== "object" || Array.isArray(marker) || !Number.isSafeInteger(marker.lastValidBlockHeight);
+}
+
+// landed: deployLandedSince(mtime) -> true (a deploy landed after it), false (none), null (unmeasured).
+function classifyUnreadableReservation({ ageS, landed }) {
+  if (!Number.isFinite(ageS)) return keep("age_unknown");
+  if (ageS < UNREADABLE_RESERVATION_MIN_AGE_S) return keep("unreadable_reservation_young");
+  if (landed === true) return keep("deploy_landed_after_reservation");
+  if (landed !== false) return keep("history_unmeasured");
+  return archive("unreadable_reservation_no_deploy_landed");
 }
 
 // Hadron exclusion sidecar (dlmm_route_retry): a 300s TTL, meaningless once past.
@@ -102,9 +122,10 @@ function readMarkers(memoriesDir, fs, path) {
         : file.endsWith(".json") ? (dir === SETTLEMENT_DIR ? "settlement" : "signature") : null;
       if (!kind) continue;
       const filePath = path.join(memoriesDir, dir, file);
-      let text = null, marker = null;
+      let text = null, marker = null, mtime = null;
       try { text = fs.readFileSync(filePath, "utf8"); marker = JSON.parse(text); } catch { /* invalid stays */ }
-      out.push({ dir, file, kind, filePath, text, marker });
+      try { mtime = fs.statSync(filePath).mtimeMs / 1000; } catch { /* age unknown */ }
+      out.push({ dir, file, kind, filePath, text, marker, mtime });
     }
   }
   return out;
@@ -146,6 +167,13 @@ async function reconcileStaleMarkers({ execute = false, now = Date.now() / 1000 
     let verdict, evidence = {};
     if (item.kind === "route") {
       verdict = classifyRoute({ marker: item.marker, now });
+    } else if (item.kind === "signature" && item.dir === "dlmm_pending_deploys" && item.text !== null
+               && unreadableReservation(item.marker)) {
+      const ageS = Number.isFinite(item.mtime) ? now - item.mtime : NaN;
+      const landed = Number.isFinite(ageS) && ageS >= UNREADABLE_RESERVATION_MIN_AGE_S && deps.deployLandedSince
+        ? await deps.deployLandedSince(item.mtime) : undefined;
+      verdict = classifyUnreadableReservation({ ageS, landed });
+      evidence = { reservation_mtime: item.mtime, deploy_landed_since: landed === undefined ? "unmeasured" : landed };
     } else if (item.kind === "signature") {
       const sig = item.marker?.signature;
       const status = statuses.has(sig) ? statuses.get(sig) : undefined;
@@ -187,10 +215,45 @@ async function reconcileStaleMarkers({ execute = false, now = Date.now() / 1000 
     markers: results };
 }
 
+// Did a deploy land after sinceSec? Walk the wallet's finalized history back to it (2 min slack) and
+// look for a successful transaction that invokes the DLMM program and funds a new account (a position).
+// Closes fund nothing new, so they do not count; a swap routed through a DLMM pool that opens a token
+// account does, which only keeps the marker (safe). More than 200 transactions in the window, a
+// missing blockTime or an unreadable transaction is unmeasured (null), never "no deploy".
+async function deployLandedSince(connection, publicKey, sinceSec, programId) {
+  const floor = sinceSec - 120, sigs = [];
+  let before;
+  for (let page = 0; ; page++) {
+    if (page >= 3) return null;
+    const batch = await connection.getSignaturesForAddress(publicKey, { before, limit: 100 }, "finalized");
+    let older = false;
+    for (const s of batch) {
+      if (!Number.isFinite(s.blockTime)) return null;
+      if (s.blockTime < floor) { older = true; break; }
+      if (s.err === null) sigs.push(s.signature);
+    }
+    if (older || batch.length < 100) break;
+    before = batch[batch.length - 1].signature;
+  }
+  if (sigs.length > 200) return null;
+  for (let i = 0; i < sigs.length; i += 25) {
+    const txs = await connection.getParsedTransactions(sigs.slice(i, i + 25),
+      { maxSupportedTransactionVersion: 0, commitment: "finalized" });
+    if (!Array.isArray(txs) || txs.length !== Math.min(25, sigs.length - i)) return null;
+    for (const tx of txs) {
+      if (!tx || !tx.meta || !Array.isArray(tx.meta.preBalances)) return null;
+      const keys = tx.transaction.message.accountKeys.map(k => String(k.pubkey || k));
+      const funded = tx.meta.preBalances.some((b, n) => b === 0 && tx.meta.postBalances[n] > 0);
+      if (keys.includes(programId) && funded) return true;
+    }
+  }
+  return false;
+}
+
 function parseArgs(args) {
   if (args.some(a => a !== "--execute")) throw new Error("Usage: reconcile-stale-markers [--execute]");
   return { execute: args.includes("--execute") };
 }
 
 module.exports = { reconcileStaleMarkers, classifySignature, classifySettlement, classifyRoute, readMarkers,
-  archiveMarker, parseArgs, SIGNATURE_DIRS, SETTLEMENT_RETIRE_AGE_S, SETTLEMENT_QUIET_S, SETTLEMENT_DUST_MAX_LAMPORTS };
+  archiveMarker, parseArgs, classifyUnreadableReservation, deployLandedSince, unreadableReservation, UNREADABLE_RESERVATION_MIN_AGE_S, SIGNATURE_DIRS, SETTLEMENT_RETIRE_AGE_S, SETTLEMENT_QUIET_S, SETTLEMENT_DUST_MAX_LAMPORTS };

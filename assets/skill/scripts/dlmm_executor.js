@@ -769,7 +769,9 @@ async function reconcileStaleMarkersCommand(execute = false) {
     }
     return firstClose.get(position) ?? null;
   };
-  const deps = { memoriesDir, fs, path, closedAt, quote: dustQuoteLamports,
+  const deployLandedSince = sinceSec => runWithFailover(c =>
+    markers.deployLandedSince(c, publicKey, sinceSec, getDlmmProgramId().toString())).catch(() => null);
+  const deps = { memoriesDir, fs, path, closedAt, quote: dustQuoteLamports, deployLandedSince,
     finalizedHeight: () => runWithFailover(c => c.getBlockHeight("finalized")),
     signatureStatuses: sigs => runWithFailover(async c =>
       (await c.getSignatureStatuses(sigs, { searchTransactionHistory: true })).value),
@@ -1005,12 +1007,23 @@ async function deployPosition(poolAddressStr, amountX, amountY, binsBelow, binsA
       let positionCreation = {kind: "keypair"};
       try {
         if (!dry && fs.existsSync(pendingPath)) {
-          const pending = JSON.parse(fs.readFileSync(pendingPath, "utf8"));
+          // A torn write (OOM mid-write) or a marker from an older or foreign writer
+          // has no usable expiry, so no RPC read can ever release it. Refuse at once
+          // with the reason, instead of failing over every endpoint on a parse error;
+          // `reconcile-stale-markers --execute` archives it once the wallet's history
+          // shows no deploy landed after it.
+          let pending = null;
+          try { pending = JSON.parse(fs.readFileSync(pendingPath, "utf8")); } catch { /* unreadable below */ }
+          if (!pending || typeof pending !== "object" || Array.isArray(pending)
+              || !Number.isSafeInteger(pending.lastValidBlockHeight)) {
+            return { success: false, pending: true, unreadable: true,
+              error: `ENTRY PENDING: unreadable reservation ${path.basename(pendingPath)} `
+                + "(no valid lastValidBlockHeight; archive with reconcile-stale-markers --execute)" };
+          }
           // A timed-out or killed sender may still land. Never release its
           // reservation by wall-clock timeout; wait for the actual blockhash
           // validity to end, then re-read all on-chain exposure below.
-          if (!Number.isSafeInteger(pending.lastValidBlockHeight)
-              || await connection.getBlockHeight("finalized") <= pending.lastValidBlockHeight) {
+          if (await connection.getBlockHeight("finalized") <= pending.lastValidBlockHeight) {
             return { success: false, pending: true, position: pending.position,
               error: "ENTRY PENDING: previous submission requires on-chain reconciliation" };
           }

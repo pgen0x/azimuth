@@ -1270,8 +1270,18 @@ vm.runInNewContext("const productionExitTransport=confirmExitTransaction;confirm
   clearMarker(); confirmationError = true;
   assert.equal((await deploy()).success, false); assert.equal(sends, 6);
   clearMarker();
+  // An unreadable reservation, or one without a usable expiry, refuses at once with its
+  // reason instead of failing over every RPC endpoint on a parse error.
+  for (const bad of ["broken", "[]", "null", "{}", JSON.stringify({ position: "p", signature: "s" }),
+                     JSON.stringify({ position: "p", lastValidBlockHeight: "151" }),
+                     JSON.stringify({ position: "p", lastValidBlockHeight: 1.5 })]) {
+    fs.writeFileSync(marker, bad);
+    const refused = await deploy();
+    assert.equal(refused.success, false); assert.equal(refused.pending, true); assert.equal(refused.unreadable, true);
+    assert.match(refused.error, new RegExp(`^ENTRY PENDING: unreadable reservation ${wallet.publicKey}\\.json`));
+    assert.equal(sends, 6); assert.equal(fs.readFileSync(marker, "utf8"), bad); // never touched or released
+  }
   fs.writeFileSync(marker, "broken");
-  await assert.rejects(deploy(), /RPC endpoints failed/); assert.equal(sends, 6);
   await assert.rejects(deployPosition("pool", 0, -1, 20, 0), /Invalid deploy/);
   // Drawdown auto-pause (dlmm_risk_guard.py): refused before anything is built or
   // sent; a corrupt or unreadable file refuses too (fail closed). Every deploy above
