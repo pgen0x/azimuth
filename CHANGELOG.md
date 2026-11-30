@@ -5,6 +5,19 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.29.0](https://github.com/pgen0x/azimuth/compare/v2.28.1...v2.29.0) (2026-11-30)
+
+
+### Features
+
+* **pipeline:** relax the pulse 24h downtrend bar to -50 with a kill rule ([#354](https://github.com/pgen0x/azimuth/issues/354)) ([5fe8be2](https://github.com/pgen0x/azimuth/commit/5fe8be208bdad02de622366851c1a8c4d6da0305))
+
+
+### Bug Fixes
+
+* **entry:** prune day-long phantom slots and surface seen-store failures ([#356](https://github.com/pgen0x/azimuth/issues/356)) ([19b9bdd](https://github.com/pgen0x/azimuth/commit/19b9bdd453094b0be8ae4166497842bdd64c350b))
+* **risk:** confirm peaks and drawdowns on two NAV rows; ignore straddled snapshots ([#353](https://github.com/pgen0x/azimuth/issues/353)) ([4bd8cea](https://github.com/pgen0x/azimuth/commit/4bd8cea299dde4b37952de97fafa58363826ab04))
+
 ## [2.28.1](https://github.com/pgen0x/azimuth/compare/v2.28.0...v2.28.1) (2026-11-30)
 
 
