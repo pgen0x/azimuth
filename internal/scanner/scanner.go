@@ -308,6 +308,11 @@ func (s *Scanner) Run(ctx context.Context) {
 		s.cfg.PollInterval, s.cfg.EnableCasual, s.cfg.EnableMultiday, s.cfg.EnableTurnover, s.cfg.EnablePulse,
 		s.cfg.EnableMomentumGate, s.cfg.EnableRobinhood, s.cfg.EnableRobinhoodMature, s.cfg.EnableRobinhoodLadder,
 		s.cfg.EnableRobinhoodStockLadder, s.cfg.EnableRobinhoodPulseLadder, s.cfg.EnableRobinhoodTurnover)
+	if s.cfg.PulseMaxTicketSOL > 0 {
+		log.Printf("scanner: ticket cap (max_ticket_sol=%g, shipped on every Solana candidate)", s.cfg.PulseMaxTicketSOL)
+	} else {
+		log.Printf("scanner: ticket cap (max_ticket_sol=unset, the pipeline keeps its own env cap)")
+	}
 	if s.cfg.EnablePulse {
 		// Separate line on purpose: the dashboard parses `scanner: started` as
 		// name=bool pairs. This is the operator's only confirmation of the env.
@@ -1128,6 +1133,12 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 			if p.FeeActiveTVLRatio < meteora.PulseOldMinFeeActiveTVL {
 				cand.FeeGate = &meteora.FeeGate{BelowOldBar: true, Ratio: p.FeeActiveTVLRatio}
 			}
+		}
+		// The ticket ceiling rides on every Solana candidate (all modes): an agent-run
+		// pipeline reads the Hermes profile's env, which may not carry the daemon's cap.
+		if s.cfg.PulseMaxTicketSOL > 0 {
+			ticketCap := s.cfg.PulseMaxTicketSOL
+			cand.MaxTicketSOL = &ticketCap
 		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct

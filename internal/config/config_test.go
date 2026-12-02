@@ -81,3 +81,18 @@ func TestPulseMinFeeActiveTVL(t *testing.T) {
 		t.Errorf("near-miss floor default = %v, want 0.0125 (half the new bar)", got)
 	}
 }
+
+func TestPulseMaxTicketSOL(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 0}, {"1.0", 1}, {" 2.5 ", 2.5}, {"0.3", 0.3},
+		{"abc", 0}, {"0", 0}, {"-1", 0}, {"nan", 0}, {"inf", 0}, {"-inf", 0},
+	} {
+		t.Setenv("PULSE_MAX_TICKET_SOL", tc.value)
+		if got := Load().PulseMaxTicketSOL; got != tc.want {
+			t.Errorf("PULSE_MAX_TICKET_SOL=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

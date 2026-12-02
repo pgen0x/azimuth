@@ -637,24 +637,67 @@ def record_deploy_verification(profile, position, mode, verified):
 MAX_TICKET_SOL_DEFAULT = 5.0
 
 
-def max_ticket_sol():
-    """Per-entry ticket ceiling from PULSE_MAX_TICKET_SOL (SOL).
-
-    Unset, malformed, non-finite or <= 0 keeps the historical 5.0 ceiling. Never
-    below the cash-policy minimum, so the cap cannot turn an entry into a skip.
-    It caps every Solana entry ticket, whatever the mode: pulse is the only live
-    mode, and a ceiling that let another mode size past it would defeat it.
-    """
-    raw = os.environ.get("PULSE_MAX_TICKET_SOL")
-    value = MAX_TICKET_SOL_DEFAULT
-    if raw is not None and raw.strip():
+def _ticket_cap_value(value):
+    """A usable ticket ceiling (finite, > 0) as a float, else None."""
+    if isinstance(value, str):
         try:
-            parsed = float(raw)
+            value = float(value) if value.strip() else None
         except ValueError:
-            parsed = None
-        if parsed is not None and math.isfinite(parsed) and parsed > 0:
-            value = parsed
-    return max(value, CASH_POLICY['minimum_entry_lamports'] / 1e9)
+            return None
+    if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+        return None
+    return float(value)
+
+
+def candidate_max_ticket_sol(records):
+    """The daemon's ticket ceiling shipped on candidates (`max_ticket_sol`), else None.
+
+    `records` is one candidate dict (--from-signal / --from-pool) or a list of them
+    (--from-batch). The daemon puts the same value on every candidate; the lowest
+    valid one wins anyway, so a mixed payload can only tighten the cap.
+    """
+    rows = [records] if isinstance(records, dict) else records if isinstance(records, list) else []
+    values = [_ticket_cap_value(r.get("max_ticket_sol")) for r in rows
+              if isinstance(r, dict) and type(r.get("max_ticket_sol")) in (int, float)]
+    values = [v for v in values if v is not None]
+    return min(values) if values else None
+
+
+def resolve_ticket_cap(records=None, env=None):
+    """Per-entry ticket ceiling (SOL) and where it came from: candidate | env | default.
+
+    The lowest of the known values: the daemon's `max_ticket_sol` on the candidate
+    and this process's PULSE_MAX_TICKET_SOL. The AI route runs the pipeline under
+    the Hermes profile's environment, which need not carry the daemon's cap, so the
+    candidate field is what keeps the operator's cap on that route; it can only
+    lower the ceiling, never raise it. Neither known (unset, malformed, non-finite
+    or <= 0) keeps the historical 5.0. Never below the cash-policy minimum, so the
+    cap cannot turn an entry into a skip. It caps every Solana entry ticket,
+    whatever the mode: a ceiling that let another mode size past it would defeat it.
+    """
+    env = os.environ if env is None else env
+    known = [(v, src) for v, src in ((candidate_max_ticket_sol(records), "candidate"),
+                                     (_ticket_cap_value(env.get("PULSE_MAX_TICKET_SOL")), "env"))
+             if v is not None]
+    value, source = min(known, key=lambda k: k[0]) if known else (MAX_TICKET_SOL_DEFAULT, "default")
+    return max(value, CASH_POLICY['minimum_entry_lamports'] / 1e9), source
+
+
+def max_ticket_sol():
+    """The ticket ceiling from PULSE_MAX_TICKET_SOL alone (no candidate)."""
+    return resolve_ticket_cap()[0]
+
+
+def cli_signal_records(cli):
+    """The candidate record(s) an entry run was handed: --from-signal (also what
+    --from-pool resolves to) or --from-batch. None when absent or unparseable."""
+    raw = cli.from_signal or cli.from_batch
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (TypeError, ValueError):
+        return None
 
 
 def compute_deploy_amount(wallet_sol, ceil=None):
@@ -1754,7 +1797,9 @@ def main():
         journal_wallet_skip(mode, "wallet_floor", sol_balance, entry_floor)
         defer_capacity_signals(cli)
         sys.exit(0)
-    ticket_cap = max_ticket_sol()
+    ticket_cap, ticket_cap_source = resolve_ticket_cap(cli_signal_records(cli))
+    if ticket_cap_source == "candidate":
+        print(f"Ticket cap: {ticket_cap:.2f} SOL from the daemon (max_ticket_sol)")
     deploy_sol = compute_deploy_amount(sol_balance, ceil=ticket_cap)
     # The turnover half-size cap (2026-07-15) was removed 2026-07-28. It was sized
     # against the net-negative 14d journal produced by the OLD balanced_tight entry,
@@ -2386,10 +2431,11 @@ def main():
             "wallet_native_sol": sol_balance,
             "entry_route": entry_route_label(cli, batch_mode),
         }
-        # Ticket ceiling (PULSE_MAX_TICKET_SOL). requested_ticket_sol is already
+        # Ticket ceiling (resolve_ticket_cap). requested_ticket_sol is already
         # capped; this records whether the cap was what bound it.
         uncapped_base = compute_deploy_amount(sol_balance, ceil=MAX_TICKET_SOL_DEFAULT)
-        risk_sizing.update(ticket_cap_sol=ticket_cap, uncapped_base_ticket_sol=uncapped_base,
+        risk_sizing.update(ticket_cap_sol=ticket_cap, ticket_cap_source=ticket_cap_source,
+                           uncapped_base_ticket_sol=uncapped_base,
                            ticket_capped=uncapped_base > ticket_cap)
 
     # 5. Indicators Check (batch mode already ran this inside the pick loop)
@@ -2447,7 +2493,7 @@ def main():
     # Final ticket ceiling on every path. The base ticket is already capped, so
     # this only lowers, never raises: a guard against any later step growing it.
     if deploy_sol > ticket_cap:
-        print(f"Ticket cap: {deploy_sol:.2f} -> {ticket_cap:.2f} SOL (PULSE_MAX_TICKET_SOL)")
+        print(f"Ticket cap: {deploy_sol:.2f} -> {ticket_cap:.2f} SOL ({ticket_cap_source})")
         deploy_sol = ticket_cap
         if risk_sizing is not None:
             risk_sizing["ticket_capped"] = True
