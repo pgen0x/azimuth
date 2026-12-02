@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.30.1](https://github.com/pgen0x/azimuth/compare/v2.30.0...v2.30.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **pipeline:** bind the daemon's ticket cap on agent-run entries via max_ticket_sol ([#361](https://github.com/pgen0x/azimuth/issues/361)) ([463f9c0](https://github.com/pgen0x/azimuth/commit/463f9c0b6543584455d23d300f60171275110103))
+
 ## [2.30.0](https://github.com/pgen0x/azimuth/compare/v2.29.0...v2.30.0) (2026-12-02)
 
 
