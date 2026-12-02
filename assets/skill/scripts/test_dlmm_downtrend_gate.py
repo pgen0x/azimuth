@@ -126,7 +126,7 @@ class PipelineGateTests(unittest.TestCase):
 
     def test_tags_reach_the_entry_signal(self):
         src = (Path(__file__).resolve().parent / "dlmm_pipeline.py").read_text()
-        self.assertIn('"pool_cash_gate", "downtrend_gate", "reentry")', src)
+        self.assertIn('"pool_cash_gate", "downtrend_gate", "reentry"', src)
 
 
 class ReentryTagTests(unittest.TestCase):

@@ -173,13 +173,17 @@ one pass per enabled mode per `POLL_INTERVAL`.
 Pulse rejects also feed a logging-only **supply shadow** (`supply_shadow.go`):
 a pool that failed ONLY the 5m fee/active-TVL gate (`meteora.NearMissFee`,
 which re-runs `Screen` with that gate off) at a ratio >=
-`PULSE_NEARMISS_FEE_FLOOR` gets one row per pool per `PULSE_SEEN_TTL` in
+`PULSE_NEARMISS_FEE_FLOOR` (default 0.0125) gets one row per pool per `PULSE_SEEN_TTL` in
 `SUPPLY_SHADOW_PATH` (empty = off). It never touches dedup or dispatch; it
 exists to measure whether lowering that bar adds good supply before any gate
 changes. The API applies `filter_by` before paging, so with the shadow on the
-pulse query pushes the near-miss floor instead of 0.05
-(`ModeParams.PrefilterFeeActiveTVL`, query-only — `Screen` keeps 0.05);
-without that the shadow was blind (0 rows, 2026-11-16). A FULL widened page
+pulse query pushes the near-miss floor instead of the bar
+(`ModeParams.PrefilterFeeActiveTVL`, query-only — `Screen` keeps the bar);
+without that the shadow was blind (0 rows, 2026-11-16). The bar itself is
+`PULSE_MIN_FEE_ACTIVE_TVL` (default 0.025 since 2026-11-30, was 0.05; malformed
+or outside (0, 1] falls back to 0.05): the shadow showed the [0.025, 0.05) band
+modelling no worse than passers. Entries below 0.05 carry
+`signal.fee_gate.below_old_bar`; `dlmm_stats.py --fee-gate` holds the kill rule. A FULL widened page
 (`DiscoverPageSize`) may have sorted strict passers out, so the strict query
 runs too and its page is what gets screened (`scanner.fetchPools`).
 A second logging-only journal, the **re-entry shadow**

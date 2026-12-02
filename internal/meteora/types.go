@@ -129,6 +129,10 @@ type Candidate struct {
 	// so the pipeline's bots penalty uses the daemon's number. Absent on
 	// other modes.
 	PulseBotBarPct *float64 `json:"pulse_bot_bar_pct,omitempty"`
+	// PulseFeeBarPct is the fee/active-TVL bar the pulse screen applied (PULSE_MIN_FEE_ACTIVE_TVL),
+	// and FeeGate tags a candidate below the old 0.05 bar (kill-rule cohort). Pulse only.
+	PulseFeeBarPct *float64 `json:"pulse_fee_bar_pct,omitempty"`
+	FeeGate        *FeeGate `json:"fee_gate,omitempty"`
 	// PulseH24BarPct is the 24h downtrend bar the pipeline must apply to this
 	// pulse candidate (PULSE_MAX_ENTRY_H24_DROP_PCT). Absent on other modes.
 	PulseH24BarPct *float64 `json:"pulse_h24_bar_pct,omitempty"`

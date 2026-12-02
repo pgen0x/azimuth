@@ -176,7 +176,8 @@ var (
 	// organic 60/60) is identical to turnover's — 2026-07-28 realigned turnover
 	// onto exactly these numbers. What differs is everything turnover added on
 	// top and a plain trending screen never had:
-	//   - no fee/TVL floor; it gates fee/ACTIVE-TVL >= 0.05 for the 5m window
+	//   - no fee/TVL floor; it gates fee/ACTIVE-TVL >= PULSE_MIN_FEE_ACTIVE_TVL
+	//     (default 0.025, see DefaultPulseMinFeeActiveTVL) for the 5m window
 	//   - no absolute daily-fee floor
 	//   - a raw window-volume floor ($500) instead
 	//   - no base-fee%, volume/TVL, swap-count or unique-trader gates: it takes
@@ -213,12 +214,35 @@ var (
 		MinTVL: 10000, MinMcap: 150000, MaxMcap: 10_000_000, MinHolders: 500,
 		MinOrganic: 60, MinQuoteOrganic: 60,
 		MinBinStep: 80, MaxBinStep: 125,
-		MaxTVL: 150000, MinFeeActiveTVL: 0.05, MinVolumeUSD: 500,
+		MaxTVL: 150000, MinFeeActiveTVL: DefaultPulseMinFeeActiveTVL, MinVolumeUSD: 500,
 		AllowUnverified: true, AllowWarningSeverity: true,
 		SkipMomentumGate: true,
 		Category:         "trending",
 	}
 )
+
+// Pulse's 5m fee/active-TVL bar (percent of active TVL in the window). The scanner applies
+// Config.PulseMinFeeActiveTVL (PULSE_MIN_FEE_ACTIVE_TVL): unset is DefaultPulseMinFeeActiveTVL,
+// a malformed or out-of-range value falls back to the old bar. Lowered 0.05 -> 0.025 on
+// 2026-11-30: near-misses in [0.025, 0.05) modelled no worse than passers (a throughput change,
+// not an edge). Entries below the old bar carry fee_gate.below_old_bar for the kill rule
+// (dlmm_stats.py --fee-gate), which reverts to PulseOldMinFeeActiveTVL.
+const (
+	DefaultPulseMinFeeActiveTVL = 0.025
+	PulseOldMinFeeActiveTVL     = 0.05
+)
+
+// ValidFeeActiveTVLBar reports whether v is a usable fee/active-TVL bar: in (0, 1].
+func ValidFeeActiveTVLBar(v float64) bool {
+	return v > 0 && v <= 1 // NaN fails both
+}
+
+// FeeGate tags a pulse candidate admitted below the old 0.05 bar, so its closes form the
+// kill-rule cohort. Absent above the old bar.
+type FeeGate struct {
+	BelowOldBar bool    `json:"below_old_bar"`
+	Ratio       float64 `json:"ratio"`
+}
 
 // Degen Score targets — each liquidity-relative sub-score saturates here.
 // Inputs are normalized to a 30m reference window.

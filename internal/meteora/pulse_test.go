@@ -50,7 +50,7 @@ func pulsePool() Pool {
 func TestPulseAdmitsWhatTurnoverRejects(t *testing.T) {
 	p := pulsePool()
 
-	cand, reason := Screen(p, Pulse)
+	cand, reason := Screen(p, oldPulse)
 	if reason != "" {
 		t.Fatalf("pulse rejected its own thesis pool: %s", reason)
 	}
@@ -87,7 +87,7 @@ func TestPulseGates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := pulsePool()
 			tc.mutate(&p)
-			_, reason := Screen(p, Pulse)
+			_, reason := Screen(p, oldPulse)
 			if !strings.Contains(reason, tc.wantSub) {
 				t.Errorf("reason = %q, want it to mention %q", reason, tc.wantSub)
 			}
@@ -116,7 +116,7 @@ func TestPulseDropsTurnoverOnlyGates(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			p := pulsePool()
 			tc.mutate(&p)
-			if _, reason := Screen(p, Pulse); reason != "" {
+			if _, reason := Screen(p, oldPulse); reason != "" {
 				t.Errorf("pulse rejected on a gate it does not have: %s", reason)
 			}
 		})
@@ -150,7 +150,7 @@ func TestCeilingsStillArmedForOtherModes(t *testing.T) {
 // unknown filter field with zero rows and no error, so a broken clause looks
 // exactly like a quiet market. Both fields were probed live 2026-08-01.
 func TestPulseDiscoveryFilters(t *testing.T) {
-	got := buildFilters(Pulse)
+	got := buildFilters(oldPulse)
 	for _, want := range []string{
 		"fee_active_tvl_ratio>=0.050",
 		"volume>=500",
@@ -176,6 +176,31 @@ func TestPulseDiscoveryFilters(t *testing.T) {
 	for _, unwanted := range []string{"fee_active_tvl_ratio", "volume>="} {
 		if strings.Contains(turnover, unwanted) {
 			t.Errorf("turnover filters contain pulse-only field %q\ngot: %s", unwanted, turnover)
+		}
+	}
+}
+
+// oldPulse is Pulse at the pre-2026-11-30 fee bar (0.05). These gate-mechanics tests use
+// fixtures between the old and new bars; TestPulseDefaultFeeBar covers the new default.
+var oldPulse = func() ModeParams { p := Pulse; p.MinFeeActiveTVL = PulseOldMinFeeActiveTVL; return p }()
+
+func TestPulseDefaultFeeBar(t *testing.T) {
+	if Pulse.MinFeeActiveTVL != DefaultPulseMinFeeActiveTVL || DefaultPulseMinFeeActiveTVL != 0.025 {
+		t.Fatalf("pulse default fee bar = %v", Pulse.MinFeeActiveTVL)
+	}
+	if got := buildFilters(Pulse); !strings.Contains(got, "fee_active_tvl_ratio>=0.025") || strings.Contains(got, "0.050") {
+		t.Fatalf("API prefilter must follow the new bar: %s", got)
+	}
+	p := pulsePool()
+	for ratio, pass := range map[float64]bool{0.0249: false, 0.025: true, 0.03: true, 0.049: true} {
+		p.FeeActiveTVLRatio = ratio
+		if _, reason := Screen(p, Pulse); (reason == "") != pass {
+			t.Fatalf("ratio %v: reason %q, want pass=%v", ratio, reason, pass)
+		}
+	}
+	for v, ok := range map[float64]bool{0.025: true, 1: true, 0: false, -0.1: false, 1.01: false} {
+		if ValidFeeActiveTVLBar(v) != ok {
+			t.Fatalf("ValidFeeActiveTVLBar(%v)", v)
 		}
 	}
 }

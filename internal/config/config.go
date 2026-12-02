@@ -59,6 +59,9 @@ type Config struct {
 	// audit gate rejects a pulse candidate above it. Unset, malformed or out of
 	// range (<= 0 or > 100) keeps 25. Other modes keep their own bar.
 	PulseMaxBotHoldersPct float64
+	// PulseMinFeeActiveTVL is pulse's 5m fee/active-TVL bar (percent). Unset keeps 0.025; a
+	// malformed value or one outside (0, 1] falls back to the old 0.05 bar.
+	PulseMinFeeActiveTVL float64
 	// PulseMaxH24DropPct is pulse's 24h downtrend bar (percent change, negative):
 	// the pipeline rejects a pulse candidate whose h24 is below it. Unset,
 	// malformed or outside (-100, 0) keeps -50. Shipped on each pulse candidate
@@ -386,6 +389,20 @@ func getH24DropBar(key string) float64 {
 	return meteora.DefaultPulseMaxH24DropPct
 }
 
+// getFeeActiveTVLBar parses pulse's fee bar: unset -> the 0.025 default; malformed or outside
+// (0, 1] -> the old 0.05 bar, so a typo never loosens the gate further.
+func getFeeActiveTVLBar(key string) float64 {
+	v := strings.TrimSpace(os.Getenv(key))
+	if v == "" {
+		return meteora.DefaultPulseMinFeeActiveTVL
+	}
+	f, err := strconv.ParseFloat(v, 64)
+	if err != nil || !meteora.ValidFeeActiveTVLBar(f) {
+		return meteora.PulseOldMinFeeActiveTVL
+	}
+	return f
+}
+
 func getdur(key string, def time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -441,8 +458,9 @@ func loadConfig() Config {
 		CasualSeenTTL:         getdur("CASUAL_SEEN_TTL", 6*time.Hour),
 		PulseSeenTTL:          getdur("PULSE_SEEN_TTL", 2*time.Hour),
 		SupplyShadowPath:      getenv("SUPPLY_SHADOW_PATH", ""),
-		PulseNearMissFeeFloor: getfloat("PULSE_NEARMISS_FEE_FLOOR", 0.025),
+		PulseNearMissFeeFloor: getfloat("PULSE_NEARMISS_FEE_FLOOR", 0.0125),
 		PulseMaxBotHoldersPct: getBotHoldersBar("PULSE_MAX_BOT_HOLDERS_PCT"),
+		PulseMinFeeActiveTVL:  getFeeActiveTVLBar("PULSE_MIN_FEE_ACTIVE_TVL"),
 		PulseMaxH24DropPct:    getH24DropBar("PULSE_MAX_ENTRY_H24_DROP_PCT"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),

@@ -100,7 +100,7 @@ func runShadowCycle(t *testing.T, shadowOn bool, widened, strict []meteora.Pool)
 	s := &Scanner{cfg: cfg, seen: store.New("", "test", time.Hour), dep: deploy.New("", "", time.Minute),
 		fwd: webhook.New("https://webhook.test", "test"),
 		now: func() time.Time { return time.Unix(1_800_000_000, 0) }}
-	s.pollMode(context.Background(), meteora.Pulse)
+	s.pollMode(context.Background(), oldPulse)
 	if data, err := os.ReadFile(journal); err == nil {
 		for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
 			var row struct{ Symbol string }
