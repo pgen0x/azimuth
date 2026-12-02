@@ -5,6 +5,15 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.30.0](https://github.com/pgen0x/azimuth/compare/v2.29.0...v2.30.0) (2026-12-02)
+
+
+### Features
+
+* **ai-route:** outcome-aware AI health probe routes a faulty agent deterministic for 2h ([#360](https://github.com/pgen0x/azimuth/issues/360)) ([3003706](https://github.com/pgen0x/azimuth/commit/3003706f34f525db3a767ebe319eb7185ddc2303))
+* **pipeline:** upsize pulse tickets 1.4x on deep pools with a kill rule ([#357](https://github.com/pgen0x/azimuth/issues/357)) ([0cdfe18](https://github.com/pgen0x/azimuth/commit/0cdfe18339e02e7955effb2178fd2e48f23e6b50))
+* **scanner:** configurable pulse fee/active-TVL bar, default 0.025, with a kill rule ([#358](https://github.com/pgen0x/azimuth/issues/358)) ([fe6d9af](https://github.com/pgen0x/azimuth/commit/fe6d9af5f7b92ceca69bfafbb1de4533b277ff99))
+
 ## [2.29.0](https://github.com/pgen0x/azimuth/compare/v2.28.1...v2.29.0) (2026-11-30)
 
 
