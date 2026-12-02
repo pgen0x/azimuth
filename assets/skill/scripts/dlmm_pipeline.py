@@ -2737,4 +2737,7 @@ TX | https://solscan.io/tx/{tx_hash}
     emit_execution_receipt("\n".join(report.splitlines()[1:]), position_address, tx_hash, is_dry_run, verified)
 
 if __name__ == "__main__":
-    main()
+    # Agent pipeline calls (--from-pool / --from-signal with DLMM_REPORT_SESSION) journal their
+    # outcome for the AI route health probe (dlmm_ai_turns.py); every other run is unchanged.
+    from dlmm_ai_turns import run_recorded
+    run_recorded(main, sys.argv, PROFILE_DIR)

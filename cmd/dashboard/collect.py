@@ -1518,6 +1518,17 @@ def slots_phantom_block(memory, now):
     return {'since':start,'age_s':round(now-start),'mode':last.get('mode'),'redis_count':last['redis_count'],
             'api_count':last['api_count'],'cap':last.get('cap')}
 
+AI_VERDICT_FRESH_S=2*3600
+
+def ai_route_verdict(memory, now):
+    """The AI route health probe's last verdict (dlmm_ai_turns.py, memories/dlmm_ai_route_verdict.json)
+    when it is fresh, else None. wallet_refusal means most agent turns ended in a wallet-level refusal:
+    the route is not at fault and rerouting would not help, so entries are starved by the wallet."""
+    try: v=read_json(memory/'dlmm_ai_route_verdict.json')
+    except (OSError,ValueError): return None
+    if not isinstance(v,dict) or not number(v.get('ts')) or now-v['ts']>AI_VERDICT_FRESH_S: return None
+    return {k:v.get(k) for k in ('ts','state','turns','ai_faults','wallet_faults','wallet_refusal','cooloff_until')}
+
 def wallet_floor_block(memory, now):
     """The current streak of pipeline wallet-level refusals, if it is still running (last row within
     WALLET_FLOOR_GAP_S) and no deploy was submitted since it began. None when there is no streak."""
@@ -1878,7 +1889,7 @@ def brief_markers(memory, now):
                 c['count']+=1; c['oldest_s']=max(c['oldest_s'],round(age))
     blocking.sort(key=lambda b:-b['age_s']); reservations.sort(key=lambda b:-b['age_s'])
     return {'total':total,'stale':stale,'entries_blocked_by':blocking,'pending_deploy_blocking':reservations,
-            'wallet_floor':wallet_floor_block(memory,now),'slots_phantom':slots_phantom_block(memory,now),
+            'wallet_floor':wallet_floor_block(memory,now),'ai_route':ai_route_verdict(memory,now),'slots_phantom':slots_phantom_block(memory,now),
             'basis':'Marker files in memories/'+','.join(MARKER_DIRS)+'; age = file mtime (settlement: its queued_at or close ts when older). '
                     'entries_blocked_by: settlement markers the executor entry gate refuses deploys for, older than %dm. '
                     'pending_deploy_blocking: unreadable deploy reservations (no valid lastValidBlockHeight) older than %dm. '
@@ -1938,6 +1949,11 @@ def brief_alerts(health, funnel, now, markers=None, mem_min=BRIEF_MEM_MIN_MB):
         flag('slots_full_phantom','ALL %s entries refused for %s: Redis holds %d of %s slots but the portfolio API lists %d of them '
              '(phantom position; pipeline reconcile prunes after 24h of RPC unknown)'%(
             sp.get('mode') or '?',_span(sp['age_s']),sp['redis_count'],sp.get('cap'),sp['api_count']))
+    ar=(markers or {}).get('ai_route')
+    if ar and ar.get('wallet_refusal') is True:
+        flag('entry_starved','ALL AI entries refused by the wallet (wallet_refusal): %s of %s agent turns in 6h ended in a '
+             'wallet-level refusal; the AI route is not at fault and deterministic routing would meet the same refusal'%(
+            ar.get('wallet_faults'),ar.get('turns')),'wallet_refusal')
     wf=(markers or {}).get('wallet_floor')
     if wf and wf.get('age_s',0)>=WALLET_FLOOR_ALERT_S:
         money=' (wallet %.3f SOL < %.3f SOL entry floor)'%(wf['balance_sol'],wf['floor_sol']) if wf.get('balance_sol') is not None and wf.get('floor_sol') is not None \

@@ -27,7 +27,14 @@ in webhook-only and AI-first installations. `DEPLOY_CMD` without `AI_HEALTH_CMD`
 keeps deterministic-only routing. `dlmm_ai_health.py` uses Hermes' own provider
 resolver and the subscription/profile model (currently required to match).
 The probe is a bounded read-only inference request, not a trade or a completed
-pick acknowledgement. A healthy probe cannot guarantee a later agent turn will
+pick acknowledgement. Since 2026-12-02 it first reads the route's OUTCOMES
+(`dlmm_ai_turns.py`): every agent pipeline call journals its outcome to
+`memories/dlmm_ai_turns.jsonl`, joined with the report guard's turn rows. When
+>= 30% of >= 10 agent turns in 6h faulted (parse/missing-field/not-delivered
+aborts, runs over 300s, turns with no pipeline call) it exits 17 and the daemon
+routes `deterministic_fallback reason=ai_route_faulty` for 2h, before dispatch.
+Wallet-level refusals are never AI faults; when they are >= 50% of turns the
+route stays healthy and the dashboard raises `entry_starved` (wallet_refusal). A healthy probe cannot guarantee a later agent turn will
 succeed. After webhook dispatch there is no timeout-based fallback, including
 ambiguous delivery errors; dedup is retained. Explicit AI rejects are respected.
 Post-acceptance fallback would require durable ownership/cancellation of the
