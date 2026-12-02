@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"strconv"
 	"strings"
@@ -67,6 +68,11 @@ type Config struct {
 	// malformed or outside (-100, 0) keeps -50. Shipped on each pulse candidate
 	// as pulse_h24_bar_pct; other modes keep the pipeline's -25.
 	PulseMaxH24DropPct float64
+	// PulseMaxTicketSOL is the per-entry ticket ceiling (SOL) from PULSE_MAX_TICKET_SOL. 0 means
+	// unset: a malformed, non-finite or <= 0 value is unset too, so the pipeline keeps its own
+	// ceiling. Shipped on every Solana candidate as max_ticket_sol: the pipeline may run under the
+	// Hermes profile's environment, which does not carry the daemon's cap.
+	PulseMaxTicketSOL float64
 	// ReentryShadowPath is the re-entry shadow journal (memories/
 	// dlmm_reentry_shadow.jsonl, shared with dlmm_monitor.py's "close" rows).
 	// The daemon appends a "blocked" row when a pulse pool passed Screen and was
@@ -403,6 +409,15 @@ func getFeeActiveTVLBar(key string) float64 {
 	return f
 }
 
+// getMaxTicketSOL parses the ticket ceiling: a finite value > 0, else 0 (unset).
+func getMaxTicketSOL(key string) float64 {
+	f, err := strconv.ParseFloat(strings.TrimSpace(os.Getenv(key)), 64)
+	if err != nil || math.IsNaN(f) || math.IsInf(f, 0) || f <= 0 {
+		return 0
+	}
+	return f
+}
+
 func getdur(key string, def time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -462,6 +477,7 @@ func loadConfig() Config {
 		PulseMaxBotHoldersPct: getBotHoldersBar("PULSE_MAX_BOT_HOLDERS_PCT"),
 		PulseMinFeeActiveTVL:  getFeeActiveTVLBar("PULSE_MIN_FEE_ACTIVE_TVL"),
 		PulseMaxH24DropPct:    getH24DropBar("PULSE_MAX_ENTRY_H24_DROP_PCT"),
+		PulseMaxTicketSOL:     getMaxTicketSOL("PULSE_MAX_TICKET_SOL"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),
 		EnablePulse:           getbool("ENABLE_PULSE", false),

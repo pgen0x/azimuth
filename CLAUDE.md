@@ -560,10 +560,15 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   happens on KNOWN depth with a measured price impact whose x1.4 still clears
   `MAX_PRICE_IMPACT_PCT` (the live gate measured the base size), is floored to
   what native SOL funds over the reserve and rent allowance, and is still cut by
-  `PULSE_MAX_TICKET_SOL`. `risk_sizing.liq_up` and `liquidity_multiplier` journal
+  the ticket cap. `risk_sizing.liq_up` and `liquidity_multiplier` journal
   it; `dlmm_stats.py --liq-up` judges the cohort (revert on any close < -0.03 SOL,
   or after >= 15 closes when the mean and its pool-clustered CI upper bound are
-  both < 0).
+  both < 0). The cap (`resolve_ticket_cap`) is the LOWEST of the candidate's
+  `max_ticket_sol` (the daemon's `PULSE_MAX_TICKET_SOL`, shipped on every Solana
+  candidate) and the pipeline's own env, 5.0 when neither is set: an agent-run
+  pipeline reads the Hermes profile env, which need not carry the daemon's cap
+  (2026-12-02: live entries journaled `ticket_cap_sol=5`). The candidate can only
+  lower it; `risk_sizing.ticket_cap_source` says which bound it.
 - **A sign is not a loss.** The pipeline's pool-cash streak gate
   (`dlmm_pool_cash_gate.py`, reject `pool_cash_two_negative`) counts a close
   only when its proved cash upper bound is at or below
