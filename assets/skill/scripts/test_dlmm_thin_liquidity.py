@@ -176,7 +176,7 @@ class EntryPaths(unittest.TestCase):
                 self.assertIn("Aborting deploy: thin liquidity: $11,600 below PULSE_LIQ_MIN_USD $15,000", out.getvalue())
 
 
-def path_rows(pool, t0, bins, step=100, first_lag=30, every=300):
+def path_rows(pool, t0, bins, step=100, first_lag=30, every=60):
     return [{"pool": pool, "base_mint": MINT, "status": "observed", "observed_at": t0 + first_lag + i * every,
              "active_bin": b, "bin_step": step} for i, b in enumerate(bins)]
 
@@ -215,15 +215,26 @@ class Report(unittest.TestCase):
     def report(self, now=T0 + 10 * 86400):
         return cr.thin_liq_report(str(self.profile), None, now=now)
 
-    def test_model_and_measurability(self):
+    def test_lp_counterfactual_not_price_move(self):
+        from dlmm_lp_counterfactual import path_from_rows
         r = refusal(POOL, T0)
-        self.assertAlmostEqual(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 11, 12])), (1.01 ** 2 - 1) * 100)
-        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 12], every=500)))      # span < 10 min
-        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 11, 12], first_lag=400)))  # first too late
-        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10])))
-        mixed = path_rows(POOL, T0, [10, 11]) + path_rows(POOL, T0 + 1, [3], step=80, first_lag=900)
-        self.assertIsNone(cr.modelled_path_pct(r, mixed))                                         # bin step changed
-        self.assertIsNone(cr.modelled_path_pct(r, path_rows(DEEP, T0, [10, 11, 12])))              # other pool
+
+        def model(bins, **kw):
+            return cr.modelled_outcome(r, {POOL: path_from_rows(path_rows(POOL, T0, bins, **kw), POOL, MINT)})
+        pump = model([100, 105, 120, 140])                 # +40 bins: a token holder would be up ~49%
+        self.assertEqual((pump["reason"], pump["price_pct"]), ("pump", 0.0))
+        self.assertEqual(pump["net_pct"], 0.0)                # above the range from the first step: no fees either
+        dump = model([100, 80, 60])
+        self.assertEqual(dump["reason"], "sl")
+        self.assertLess(dump["net_pct"], -7)
+        flat = model([100] * 31)
+        self.assertAlmostEqual(flat["net_pct"], 0.84)
+        own = cr.modelled_outcome(r, {POOL: path_from_rows(path_rows(POOL, T0, [100] * 31), POOL, MINT)},
+                                  {POOL: 0.01})
+        self.assertAlmostEqual((own["net_pct"], own["fee_rate"])[0], 0.30)
+        self.assertIsNone(model([100] * 31, first_lag=400))   # no sample near the refusal
+        self.assertIsNone(model([100] * 10))                  # path too short
+        self.assertIsNone(cr.modelled_outcome(r, {}))
 
     def test_one_refusal_per_pool_per_30_min(self):
         rows = [refusal(POOL, T0), refusal(POOL, T0 + 600), refusal(POOL, T0 + 1900), refusal(DEEP, T0 + 5),
@@ -232,26 +243,38 @@ class Report(unittest.TestCase):
                          [(POOL, T0), (DEEP, T0 + 5), (POOL, T0 + 1900)])
 
     def test_wait_below_thirty(self):
-        rows, paths = self.cohort(29, lambda i: [0, 1, 2])
+        rows, paths = self.cohort(29, lambda i: [0] * 31)
         self.write(rows, paths)
         self.assertIn("Kill rule (thin_liquidity): WAIT: 29 refused candidates with a modelled path", self.report())
 
     def test_refused_pools_making_money_reverts(self):
-        rows, paths = self.cohort(30, lambda i: [0, i % 3, 1 + i % 3])
+        rows, paths = self.cohort(30, lambda i: [0] * 31 if i % 3 else [0, -1, -2] + [-2] * 28)
         self.write(rows, paths)
         out = self.report()
         self.assertIn("with a modelled path: 30", out)
-        self.assertIn("Kill rule (thin_liquidity): REVERT: refused pools' modelled mean", out)
+        self.assertIn("exits time 30", out)
+        self.assertIn("Kill rule (thin_liquidity): REVERT: refused pools' modelled LP mean", out)
         self.assertIn("PULSE_LIQ_MIN_USD=0", out)
 
     def test_losing_or_noisy_refusals_keep(self):
-        rows, paths = self.cohort(30, lambda i: [0, -2, -1 - i % 3])
+        rows, paths = self.cohort(30, lambda i: [0, -20, -40, -60])     # dumps: the stop
         self.write(rows, paths)
-        self.assertIn("Kill rule (thin_liquidity): KEEP", self.report())
+        out = self.report()
+        self.assertIn("exits sl 30", out)
+        self.assertIn("Kill rule (thin_liquidity): KEEP", out)
+        # Every refused pool pumps: a token holder would be far up, the LP earns ~0 -> KEEP.
+        rows, paths = self.cohort(30, lambda i: [0, 5, 15, 30])
+        self.write(rows, paths)
+        out = self.report()
+        self.assertIn("exits pump 30", out)
+        self.assertIn("Kill rule (thin_liquidity): KEEP", out)
         # A positive mean whose CI spans 0 also keeps.
-        rows, paths = self.cohort(30, lambda i: [0, 0, 12 if i == 0 else -1 + (i % 2)])
+        rows, paths = self.cohort(30, lambda i: [0, -20, -40, -60] if i < 2 else [0] * 31)
         self.write(rows, paths)
-        self.assertIn("Kill rule (thin_liquidity): KEEP", self.report())
+        out = self.report()
+        mean = float(out.split("mean ")[1].split("%")[0])
+        self.assertGreater(mean, 0.10)
+        self.assertIn("Kill rule (thin_liquidity): KEEP", out)
 
     def test_starvation_reverts(self):
         day0 = (T0 + 10 * 86400) // 86400                   # "now" falls on day0; day0-1 is the last full day

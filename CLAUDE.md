@@ -561,7 +561,10 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   candidate-watch row for the price-path sampler; `dlmm_stats.py --thin-liq`
   holds the kill rule (revert after >= 30 modelled refusals with mean >= +0.10%
   and CI lower bound > 0, or after 3 straight days of pulse deploys < 60% of the
-  trailing-7d rate). `liquidity_scaled_ticket`
+  trailing-7d rate). "Modelled" is the pulse LP counterfactual
+  (`dlmm_lp_counterfactual.py`: 44-bin sol_bidask, exits pump/SL/OOR-down/30m,
+  fees per in-range minute), never the raw token move: a sol_bidask LP earns ~0
+  on a pump and bears the downside. `liquidity_scaled_ticket`
   (`dlmm_pipeline.py`) halves a pulse ticket below `PULSE_LIQ_HALF_USD`
   (default $15k, or unknown depth; with the refusal on, unknown depth only) and, since 2026-11-30, multiplies it by 1.4
   at or above `PULSE_LIQ_UP_USD` (default $30k; 0 disables). The upsize only
