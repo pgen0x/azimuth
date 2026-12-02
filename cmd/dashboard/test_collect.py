@@ -1027,6 +1027,23 @@ class BriefTests(unittest.TestCase):
         self.assertEqual(run([row(a,api=None) for a in range(150*60,0,-10*60)])[1],[])  # no API count: no evidence
         self.assertIsNone(run([row(a) for a in range(4*3600,40*60,-10*60)])[0]['slots_phantom'])  # stopped
 
+    def test_entry_starved_wallet_refusal_from_the_ai_route_verdict(self):
+        units={'units':[{'unit':u,'active':'active','enabled':'enabled'} for u in c.CORE_UNITS],'monitor_tick_age_s':1}
+        f=self.m/'dlmm_ai_route_verdict.json'
+        def codes():
+            return [a for a in c.brief_alerts(units,{'last_deploy_ts':T},T,c.brief_markers(self.m,T)) if a['code']=='entry_starved']
+        self.assertEqual(codes(),[])
+        f.write_text(json.dumps({'ts':T-60,'state':'healthy','turns':12,'ai_faults':1,'wallet_faults':7,'wallet_refusal':True}))
+        msg=codes()
+        self.assertEqual((len(msg),msg[0]['id']),(1,'entry_starved:wallet_refusal'))
+        self.assertIn('ALL AI entries refused by the wallet (wallet_refusal): 7 of 12 agent turns',msg[0]['message'])
+        f.write_text(json.dumps({'ts':T-3*3600,'state':'healthy','turns':12,'wallet_faults':7,'wallet_refusal':True}))
+        self.assertEqual(codes(),[])                                     # stale verdict
+        f.write_text(json.dumps({'ts':T-60,'state':'faulty','turns':12,'ai_faults':5,'wallet_faults':0,'wallet_refusal':False}))
+        self.assertEqual(codes(),[])
+        f.write_text('{torn')
+        self.assertEqual(codes(),[])
+
     def test_markers_stale_by_mtime_and_settlement_by_close(self):
         P='P'*40
         for d in c.MARKER_DIRS: (self.m/d).mkdir()

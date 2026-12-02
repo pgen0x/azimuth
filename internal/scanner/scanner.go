@@ -166,6 +166,10 @@ type Scanner struct {
 	aiProbeOutput    []byte
 	aiProbeErr       error
 	aiProbeTimedOut  bool
+	// aiFaultyUntil holds an ai_route_faulty verdict (probe exit 17: the agent route's recent
+	// turns faulted, dlmm_ai_turns.py) for aiFaultyHold, far past the poll-interval cache: the
+	// route is not re-asked until then, so every batch in the hold goes deterministic.
+	aiFaultyUntil time.Time
 	// nearMissSeen dedups the pulse supply-shadow journal in memory: pool ->
 	// time of its last row. now is the injected clock (nil = time.Now).
 	nearMissSeen map[string]time.Time
@@ -182,10 +186,20 @@ type Scanner struct {
 	cooldownLookup func(ctx context.Context, symbol, mint, pool string) time.Duration
 }
 
+// aiProbeFaultyExit is dlmm_ai_health.py's ai_route_faulty exit code; aiFaultyHold is how long
+// that verdict routes batches deterministically before the probe is asked again.
+const (
+	aiProbeFaultyExit = 17
+	aiFaultyHold      = 2 * time.Hour
+)
+
 func (s *Scanner) probeAI(ctx context.Context) ([]byte, error, bool, bool) {
 	ttl := s.cfg.PollInterval
 	if ttl <= 0 {
 		ttl = time.Minute
+	}
+	if s.clock().Before(s.aiFaultyUntil) {
+		return s.aiProbeOutput, s.aiProbeErr, s.aiProbeTimedOut, true
 	}
 	if !s.aiProbeCheckedAt.IsZero() && time.Since(s.aiProbeCheckedAt) < ttl {
 		return s.aiProbeOutput, s.aiProbeErr, s.aiProbeTimedOut, true
@@ -213,6 +227,10 @@ func (s *Scanner) probeAI(ctx context.Context) ([]byte, error, bool, bool) {
 	s.aiProbeCheckedAt = time.Now()
 	s.aiProbeOutput = append(s.aiProbeOutput[:0], output...)
 	s.aiProbeErr = err
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == aiProbeFaultyExit {
+		s.aiFaultyUntil = s.clock().Add(aiFaultyHold)
+	}
 	return s.aiProbeOutput, s.aiProbeErr, s.aiProbeTimedOut, false
 }
 
@@ -1218,7 +1236,7 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 					reason := "command_failure"
 					var exitErr *exec.ExitError
 					if errors.As(err, &exitErr) {
-						if label, ok := map[int]string{10: "rate_limit", 11: "http_error", 12: "timeout", 13: "invalid_response", 14: "config_error", 15: "auth_error", 16: "connection_error"}[exitErr.ExitCode()]; ok {
+						if label, ok := map[int]string{10: "rate_limit", 11: "http_error", 12: "timeout", 13: "invalid_response", 14: "config_error", 15: "auth_error", 16: "connection_error", aiProbeFaultyExit: "ai_route_faulty"}[exitErr.ExitCode()]; ok {
 							reason = label
 						}
 					}

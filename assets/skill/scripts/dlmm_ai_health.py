@@ -3,6 +3,12 @@
 
 Exit 0 allows Hermes to own the batch; any failure selects the deterministic
 pipeline before sending a webhook. This is not an acknowledgement of a pick.
+
+Before the inference checks it reads the route's recent OUTCOMES (dlmm_ai_turns.py): when at
+least 30% of >= 10 agent turns in 6h faulted (parse/missing-field/not-delivered aborts, runs
+over 300s, turns with no pipeline call) it exits 17 (ai_route_faulty) and the daemon routes
+deterministically for 2h. Wallet-level refusals are not AI faults. An unreadable outcome
+journal never fails the probe; the inference checks below then decide as before.
 """
 import argparse
 import json
@@ -109,6 +115,16 @@ def main():
     parser.add_argument("--route", default="dlmm-signal")
     args = parser.parse_args()
     profile = Path(args.profile).resolve()
+    try:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from dlmm_ai_turns import EXIT_FAULTY, judge
+        route_state = judge(str(profile))
+        if route_state.get("state") == "faulty":
+            print(f"AI probe route faulty: {route_state['ai_faults']}/{route_state['turns']} agent turns "
+                  "faulted in 6h")
+            return EXIT_FAULTY
+    except Exception as exc:  # outcome evidence must never break the inference probe
+        print("AI route outcome check unavailable: " + type(exc).__name__)
     os.environ["HERMES_HOME"] = str(profile)
     sys.path.insert(0, str(Path(args.hermes_root).resolve()))
     stage = "config"
