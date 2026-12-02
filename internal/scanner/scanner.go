@@ -322,6 +322,8 @@ func (s *Scanner) Run(ctx context.Context) {
 			s.cfg.PulseMinFeeActiveTVL, s.cfg.PulseNearMissFeeFloor)
 		log.Printf("scanner: pulse h24 downtrend bar (h24_drop_max=%g%%, applied by the pipeline)",
 			s.cfg.PulseMaxH24DropPct)
+		log.Printf("scanner: pulse thin-liquidity bar (liq_min_usd=%g, applied by the pipeline; 0 disables)",
+			s.cfg.PulseLiqMinUSD)
 	}
 	if s.cfg.EnableRobinhood || s.cfg.EnableRobinhoodMature || s.cfg.EnableRobinhoodLadder ||
 		s.cfg.EnableRobinhoodStockLadder || s.cfg.EnableRobinhoodPulseLadder ||
@@ -1139,6 +1141,10 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		if s.cfg.PulseMaxTicketSOL > 0 {
 			ticketCap := s.cfg.PulseMaxTicketSOL
 			cand.MaxTicketSOL = &ticketCap
+		}
+		if mp.Mode == "pulse" && meteora.ValidLiqMinUSD(s.cfg.PulseLiqMinUSD) {
+			liqMin := s.cfg.PulseLiqMinUSD
+			cand.PulseLiqMinUSD = &liqMin
 		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct

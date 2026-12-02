@@ -1,0 +1,289 @@
+"""PULSE_LIQ_MIN_USD: refuse a pulse candidate on KNOWN thin live liquidity, journal a
+thin_liquidity_shadow watch row, and judge the refusal with dlmm_stats.py --thin-liq.
+Synthetic pools, journals and entries only."""
+import argparse
+import contextlib
+import io
+import json
+import os
+import sys
+import tempfile
+import textwrap
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dlmm_candidate_watch as watch  # noqa: E402
+import dlmm_cohort_report as cr  # noqa: E402
+import dlmm_pipeline as pipeline  # noqa: E402
+import dlmm_stats as stats  # noqa: E402
+
+POOL = "P" * 43 + "1"
+DEEP = "D" * 43 + "1"
+MINT = "M" * 43 + "1"
+T0 = 2_000_000_000
+
+
+@contextlib.contextmanager
+def env(**values):
+    clean = {k: v for k, v in os.environ.items() if k not in ("PULSE_LIQ_MIN_USD", "DRY_RUN", "DLMM_REJECT_IDENTITY")}
+    clean.update(values)
+    with patch.dict(os.environ, clean, clear=True):
+        yield
+
+
+def cand(pool=POOL, liquidity=None, **kw):
+    c = dict(pool=pool, name=pool[:4] + "-SOL", base_symbol=pool[:4], base_mint=MINT, sol_is_x=False,
+             score=75, volatility=2, bin_step=100, **kw)
+    if liquidity != "absent":
+        c["entry_live_gates"] = {"pool_liquidity_usd": liquidity}
+    return c
+
+
+class Bar(unittest.TestCase):
+    def test_resolution(self):
+        with env():
+            self.assertEqual(pipeline.pulse_liq_min_usd(), 15000.0)
+            self.assertEqual(pipeline.pulse_liq_min_usd({"pulse_liq_min_usd": 20000}), 20000.0)  # daemon wins
+            self.assertEqual(pipeline.pulse_liq_min_usd({"pulse_liq_min_usd": 0}), 0.0)          # daemon disables
+        with env(PULSE_LIQ_MIN_USD="12000"):
+            self.assertEqual(pipeline.pulse_liq_min_usd({}), 12000.0)
+            self.assertEqual(pipeline.pulse_liq_min_usd({"pulse_liq_min_usd": 18000.0}), 18000.0)
+            for bad in (-1, float("nan"), float("inf"), "15000", True, None):
+                self.assertEqual(pipeline.pulse_liq_min_usd({"pulse_liq_min_usd": bad}), 12000.0, bad)
+        for raw in ("abc", "-5", "nan", "inf", " "):
+            with env(PULSE_LIQ_MIN_USD=raw):
+                self.assertEqual(pipeline.pulse_liq_min_usd(), 15000.0, raw)
+        with env(PULSE_LIQ_MIN_USD="0"):
+            self.assertEqual(pipeline.pulse_liq_min_usd(), 0.0)
+
+    def test_evidence(self):
+        with env():
+            self.assertEqual(pipeline.thin_liquidity_evidence(cand(liquidity=11600.0), "pulse"),
+                             {"liquidity_usd": 11600.0, "liq_min_usd": 15000.0})
+            for c, mode in ((cand(liquidity=15000.0), "pulse"),            # at the bar: admitted
+                            (cand(liquidity=None), "pulse"),               # unknown depth: fail-open (halving)
+                            (cand(liquidity="absent"), "pulse"),           # no live gate ran (dry run)
+                            (cand(liquidity=float("nan")), "pulse"),
+                            (cand(liquidity=11600.0), "turnover"),         # pulse only
+                            (cand(liquidity=11600.0, pulse_liq_min_usd=0), "pulse")):  # 0 disables
+                self.assertIsNone(pipeline.thin_liquidity_evidence(c, mode), (c, mode))
+        with env(PULSE_LIQ_MIN_USD="0"):
+            self.assertIsNone(pipeline.thin_liquidity_evidence(cand(liquidity=11600.0), "pulse"))
+
+    def test_parity_with_the_daemon(self):
+        root = Path(__file__).resolve().parents[3]
+        go = (root / "internal/meteora/momentum.go").read_text()
+        self.assertIn(f"const DefaultPulseLiqMinUSD = {pipeline.PULSE_LIQ_MIN_USD_DEFAULT}", go)
+        self.assertIn('`json:"pulse_liq_min_usd,omitempty"`', (root / "internal/meteora/types.go").read_text())
+
+    def test_unknown_depth_still_halves(self):
+        with env():
+            ticket, ev = pipeline.liquidity_scaled_ticket(0.4, cand(liquidity=None), "pulse")
+        self.assertEqual((ticket, ev["liquidity_scaled"]), (0.2, True))
+
+
+class Shadow(unittest.TestCase):
+    def test_row_and_sampler_identity(self):
+        with tempfile.TemporaryDirectory() as tmp, env():
+            self.assertTrue(watch.record_thin_liquidity_shadow(tmp, "pulse", cand(liquidity=11600.0),
+                                                               {"liquidity_usd": 11600.0, "liq_min_usd": 15000.0}))
+            rows = [json.loads(l) for l in (Path(tmp) / "memories" / watch.WATCH_FILENAME).read_text().splitlines()]
+        self.assertEqual(len(rows), 1)
+        r = rows[0]
+        self.assertEqual((r["source"], r["pool"], r["mode"], r["candidate"], r["liquidity_usd"], r["liq_min_usd"]),
+                         ("thin_liquidity_shadow", POOL, "pulse", {"base_mint": MINT, "sol_is_x": False}, 11600.0, 15000.0))
+        self.assertTrue(r["id"].startswith("watch:"))
+        import dlmm_shadow
+        indexed = {}
+        dlmm_shadow.index_candidate(indexed, r, r["ts"] + 60)      # the price-path sampler will follow it
+        self.assertIn(POOL, indexed)
+
+    def test_dry_run_and_bad_identity_write_nothing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with env(DRY_RUN="true"):
+                self.assertFalse(watch.record_thin_liquidity_shadow(tmp, "pulse", cand(), {}))
+            with env():
+                self.assertFalse(watch.record_thin_liquidity_shadow(tmp, "pulse", cand(pool="bad"), {}))
+                self.assertFalse(watch.record_thin_liquidity_shadow(tmp, "pulse", dict(cand(), sol_is_x=True), {}))
+                self.assertFalse(watch.record_thin_liquidity_shadow(tmp, "nope", cand(), {}))
+            self.assertFalse((Path(tmp) / "memories" / watch.WATCH_FILENAME).exists())
+
+
+class EntryPaths(unittest.TestCase):
+    """Execute the real main() blocks with the live gate stubbed to report each pool's depth."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.source = Path(pipeline.__file__).read_text(encoding="utf-8")
+
+    def block(self, start, end):
+        a = self.source.index(start)
+        return compile(textwrap.dedent(self.source[a:self.source.index(end, a)]), pipeline.__file__, "exec")
+
+    def namespace(self, depth, **extra):
+        calls = {"shadow": [], "reject": []}
+
+        def gate(c, *args):
+            c["entry_live_gates"] = {"pool_liquidity_usd": depth.get(c["pool"])}
+            return None
+        ns = dict(vars(pipeline), predeploy_live_gate_reject=gate,
+                  check_bin_coverage=lambda *a: {"deployable": True},
+                  record_thin_liquidity_shadow=lambda p, m, c, ev: calls["shadow"].append((c["pool"], ev)),
+                  record_pipeline_reject=lambda *a, **k: calls["reject"].append((a[2], a[3], k.get("extra"))),
+                  deploy_sol=.3, sol_balance=2.0, mode="pulse", params={}, timeframe="5m",
+                  ticket_cap=pipeline.MAX_TICKET_SOL_DEFAULT, ticket_cap_source="default")
+        ns.update(extra)
+        return ns, calls
+
+    def test_batch_skips_the_thin_pool_and_takes_the_runner_up(self):
+        code = self.block("    # --pool override:", "    # 5. Indicators Check")
+        ns, calls = self.namespace({POOL: 11600.0, DEEP: 40000.0}, valid_candidates=[cand(POOL), cand(DEEP)],
+                                   cli=argparse.Namespace(pool=None, strategy="sol_bidask"), batch_mode=True)
+        with env(), contextlib.redirect_stdout(io.StringIO()) as out:
+            exec(code, ns)
+        self.assertEqual(ns["winner"]["pool"], DEEP)
+        ev = {"liquidity_usd": 11600.0, "liq_min_usd": 15000.0}
+        self.assertEqual(calls["shadow"], [(POOL, ev)])
+        self.assertIn(("thin_liquidity", POOL, ev), calls["reject"])
+        self.assertIn("Skipping PPPP-SOL - thin liquidity: $11,600 below PULSE_LIQ_MIN_USD $15,000", out.getvalue())
+
+    def test_batch_unknown_depth_and_disabled_bar_deploy(self):
+        code = self.block("    # --pool override:", "    # 5. Indicators Check")
+        for depth, bar in (({POOL: None}, None), ({POOL: 11600.0}, "0")):
+            ns, calls = self.namespace(depth, valid_candidates=[cand(POOL)],
+                                       cli=argparse.Namespace(pool=None, strategy="sol_bidask"), batch_mode=True)
+            with env(**({"PULSE_LIQ_MIN_USD": bar} if bar else {})), contextlib.redirect_stdout(io.StringIO()):
+                exec(code, ns)
+            self.assertEqual((ns["winner"]["pool"], calls["shadow"]), (POOL, []), (depth, bar))
+
+    def test_signal_path_aborts_on_thin_liquidity(self):
+        code = self.block("    if not batch_mode or cli.pool:\n        rejection",
+                          "    # Pulse liquidity-scaled ticket")
+        for depth, aborts in ((11600.0, True), (None, False), (20000.0, False)):
+            ns, calls = self.namespace({POOL: depth}, winner=cand(POOL), batch_mode=False,
+                                       cli=argparse.Namespace(pool=None, from_signal="{}"))
+            with env(), contextlib.redirect_stdout(io.StringIO()) as out:
+                try:
+                    exec(code, ns)
+                    exited = False
+                except SystemExit as e:
+                    exited = e.code == 0
+            self.assertEqual(exited, aborts, depth)
+            self.assertEqual(bool(calls["shadow"]), aborts, depth)
+            if aborts:
+                self.assertIn("Aborting deploy: thin liquidity: $11,600 below PULSE_LIQ_MIN_USD $15,000", out.getvalue())
+
+
+def path_rows(pool, t0, bins, step=100, first_lag=30, every=300):
+    return [{"pool": pool, "base_mint": MINT, "status": "observed", "observed_at": t0 + first_lag + i * every,
+             "active_bin": b, "bin_step": step} for i, b in enumerate(bins)]
+
+
+def refusal(pool, ts):
+    return {"ts": ts, "pool": pool, "mode": "pulse", "source": "thin_liquidity_shadow",
+            "candidate": {"base_mint": MINT, "sol_is_x": False}, "liquidity_usd": 11000.0, "liq_min_usd": 15000.0}
+
+
+class Report(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.profile = Path(self.tmp.name)
+        self.mem = self.profile / "memories"
+        (self.mem / "dlmm_entries").mkdir(parents=True)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def write(self, watch_rows, paths, deploys_per_day=None):
+        (self.mem / "dlmm_candidate_watch.jsonl").write_text("".join(json.dumps(r) + "\n" for r in watch_rows))
+        (self.mem / "dlmm_candidate_price_paths.jsonl").write_text("".join(json.dumps(r) + "\n" for r in paths))
+        for day, n in (deploys_per_day or {}).items():
+            for i in range(n):
+                (self.mem / "dlmm_entries" / f"e{day}_{i}.json").write_text(json.dumps(
+                    {"mode": "pulse", "deployed_at": day * 86400 + 3600 + i}))
+
+    def cohort(self, n, bins):
+        rows, paths = [], []
+        for i in range(n):
+            pool = f"{i:02d}" + "Q" * 42
+            rows.append(refusal(pool, T0 + i * 4000))
+            paths += path_rows(pool, T0 + i * 4000, bins(i))
+        return rows, paths
+
+    def report(self, now=T0 + 10 * 86400):
+        return cr.thin_liq_report(str(self.profile), None, now=now)
+
+    def test_model_and_measurability(self):
+        r = refusal(POOL, T0)
+        self.assertAlmostEqual(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 11, 12])), (1.01 ** 2 - 1) * 100)
+        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 12], every=500)))      # span < 10 min
+        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10, 11, 12], first_lag=400)))  # first too late
+        self.assertIsNone(cr.modelled_path_pct(r, path_rows(POOL, T0, [10])))
+        mixed = path_rows(POOL, T0, [10, 11]) + path_rows(POOL, T0 + 1, [3], step=80, first_lag=900)
+        self.assertIsNone(cr.modelled_path_pct(r, mixed))                                         # bin step changed
+        self.assertIsNone(cr.modelled_path_pct(r, path_rows(DEEP, T0, [10, 11, 12])))              # other pool
+
+    def test_one_refusal_per_pool_per_30_min(self):
+        rows = [refusal(POOL, T0), refusal(POOL, T0 + 600), refusal(POOL, T0 + 1900), refusal(DEEP, T0 + 5),
+                dict(refusal(DEEP, T0 + 10), source="scanner_before_routing")]
+        self.assertEqual([(r["pool"], r["ts"]) for r in cr.thin_refusals(rows)],
+                         [(POOL, T0), (DEEP, T0 + 5), (POOL, T0 + 1900)])
+
+    def test_wait_below_thirty(self):
+        rows, paths = self.cohort(29, lambda i: [0, 1, 2])
+        self.write(rows, paths)
+        self.assertIn("Kill rule (thin_liquidity): WAIT: 29 refused candidates with a modelled path", self.report())
+
+    def test_refused_pools_making_money_reverts(self):
+        rows, paths = self.cohort(30, lambda i: [0, i % 3, 1 + i % 3])
+        self.write(rows, paths)
+        out = self.report()
+        self.assertIn("with a modelled path: 30", out)
+        self.assertIn("Kill rule (thin_liquidity): REVERT: refused pools' modelled mean", out)
+        self.assertIn("PULSE_LIQ_MIN_USD=0", out)
+
+    def test_losing_or_noisy_refusals_keep(self):
+        rows, paths = self.cohort(30, lambda i: [0, -2, -1 - i % 3])
+        self.write(rows, paths)
+        self.assertIn("Kill rule (thin_liquidity): KEEP", self.report())
+        # A positive mean whose CI spans 0 also keeps.
+        rows, paths = self.cohort(30, lambda i: [0, 0, 12 if i == 0 else -1 + (i % 2)])
+        self.write(rows, paths)
+        self.assertIn("Kill rule (thin_liquidity): KEEP", self.report())
+
+    def test_starvation_reverts(self):
+        day0 = (T0 + 10 * 86400) // 86400                   # "now" falls on day0; day0-1 is the last full day
+        deploys = {d: 10 for d in range(day0 - 12, day0 - 3)}
+        deploys.update({day0 - 3: 5, day0 - 2: 4, day0 - 1: 3})  # three straight days < 60% of the trailing 7d
+        self.write([], [], deploys)
+        out = self.report()
+        self.assertIn("Pulse deploys, last 3 complete UTC days: 5, 4, 3", out)
+        self.assertIn("Kill rule (thin_liquidity): REVERT: pulse deploys were below 60% of the trailing-7d rate "
+                      "for 3 straight days", out)
+        deploys[day0 - 2] = 9                                 # the run breaks: two days are not three
+        for f in (self.mem / "dlmm_entries").iterdir():
+            f.unlink()
+        self.write([], [], deploys)
+        self.assertIn("Kill rule (thin_liquidity): WAIT", self.report())
+
+    def test_starvation_ignores_recenters_dry_runs_and_other_modes(self):
+        entries = [{"mode": "pulse", "deployed_at": 86400 * 5}, {"mode": "pulse", "deployed_at": 86400 * 5, "dry_run": True},
+                   {"mode": "pulse", "deployed_at": 86400 * 5, "recenter_of": "X"},
+                   {"mode": "turnover", "deployed_at": 86400 * 5}, {"mode": "pulse", "deployed_at": "x"}]
+        self.assertEqual(cr.pulse_deploys_by_day(entries), {5: 1})
+        self.assertEqual(cr.starvation({}, 10, 20), ([], 0))  # a zero baseline flags nothing
+
+    def test_stats_cli(self):
+        self.write([], [])
+        with patch.object(stats, "PROFILE_DIR", str(self.profile)), \
+                patch.object(sys, "argv", ["dlmm_stats.py", "--thin-liq", "--since", "2024-01-01"]), \
+                contextlib.redirect_stdout(io.StringIO()) as out:
+            stats.main()
+        self.assertIn("Pulse thin-liquidity refusal (PULSE_LIQ_MIN_USD) since 2024-01-01", out.getvalue())
+        self.assertIn("with a modelled path: 0", out.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

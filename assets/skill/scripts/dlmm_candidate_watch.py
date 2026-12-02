@@ -78,6 +78,42 @@ def record_pipeline_candidates(profile, cli):
         return 0
 
 
+THIN_LIQUIDITY_SOURCE = 'thin_liquidity_shadow'
+
+
+def record_thin_liquidity_shadow(profile, mode, candidate, evidence):
+    """One candidate-watch row for a thin_liquidity refusal (source thin_liquidity_shadow).
+
+    The price-path sampler indexes the watch journal, so the refused pool gets the
+    same native active-bin path as any other candidate; `dlmm_stats.py --thin-liq`
+    models the cohort from those paths. Identity plus the depth and bar only. Best
+    effort and nonblocking: telemetry never changes the refusal.
+    """
+    if os.environ.get('DRY_RUN') == 'true' or mode not in MODES:
+        return False
+    try:
+        pool, mint = candidate.get('pool'), candidate.get('base_mint')
+        if (not isinstance(pool, str) or not ADDRESS.fullmatch(pool)
+                or not isinstance(mint, str) or not ADDRESS.fullmatch(mint)
+                or mint == SOL_MINT or candidate.get('sol_is_x') is not False):
+            return False
+        stamp = time.time()
+        if not math.isfinite(stamp) or stamp <= 0:
+            return False
+        row = dict(ts=stamp, pool=pool, mode=mode, candidate=dict(base_mint=mint, sol_is_x=False))
+        row.update(reject_extra({k: (evidence or {}).get(k) for k in ('liquidity_usd', 'liq_min_usd')}))
+        ident = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()
+        row.update(id='watch:' + ident, source=THIN_LIQUIDITY_SOURCE)
+        memory = Path(profile) / 'memories'
+        memory.mkdir(parents=True, exist_ok=True)
+        with (memory / WATCH_FILENAME).open('a', encoding='utf-8') as stream:
+            fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stream.write(json.dumps(row, allow_nan=False) + '\n')
+        return True
+    except (OSError, ValueError, TypeError, AttributeError):
+        return False
+
+
 def reject_extra(extra):
     """Keep only named numeric evidence; unknown or non-finite stays null, never 0."""
     if not isinstance(extra, dict):

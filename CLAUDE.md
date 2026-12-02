@@ -553,9 +553,17 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   deployer ban. Eleven such bans starved Solana of every entry for 12h on
   2026-08-14 while those same pools traded green. Pinned by
   `internal/meteora/momentum_test.go`.
-- **Pulse ticket follows live pool depth, both ways.** `liquidity_scaled_ticket`
+- **Pulse ticket follows live pool depth, both ways.** Since 2026-12-02 a pulse
+  candidate whose KNOWN live liquidity is below `PULSE_LIQ_MIN_USD` (default
+  $15k; the daemon ships it as `pulse_liq_min_usd`, which wins; 0 disables) is
+  REFUSED (`thin_liquidity`), not halved: that band carried 60% of the swap gap
+  and both -12% cash closes. Each refusal journals a `thin_liquidity_shadow`
+  candidate-watch row for the price-path sampler; `dlmm_stats.py --thin-liq`
+  holds the kill rule (revert after >= 30 modelled refusals with mean >= +0.10%
+  and CI lower bound > 0, or after 3 straight days of pulse deploys < 60% of the
+  trailing-7d rate). `liquidity_scaled_ticket`
   (`dlmm_pipeline.py`) halves a pulse ticket below `PULSE_LIQ_HALF_USD`
-  (default $15k, or unknown depth) and, since 2026-11-30, multiplies it by 1.4
+  (default $15k, or unknown depth; with the refusal on, unknown depth only) and, since 2026-11-30, multiplies it by 1.4
   at or above `PULSE_LIQ_UP_USD` (default $30k; 0 disables). The upsize only
   happens on KNOWN depth with a measured price impact whose x1.4 still clears
   `MAX_PRICE_IMPACT_PCT` (the live gate measured the base size), is floored to

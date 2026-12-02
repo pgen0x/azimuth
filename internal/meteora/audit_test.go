@@ -67,3 +67,12 @@ func TestPulseH24BarRidesOnThePayload(t *testing.T) {
 		t.Fatal("ValidH24DropBar bounds")
 	}
 }
+
+func TestValidLiqMinUSD(t *testing.T) {
+	for v, want := range map[float64]bool{DefaultPulseLiqMinUSD: true, 0: true, 1: true, -1: false,
+		math.Inf(1): false, math.NaN(): false} {
+		if ValidLiqMinUSD(v) != want {
+			t.Errorf("ValidLiqMinUSD(%v) != %v", v, want)
+		}
+	}
+}

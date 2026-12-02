@@ -96,3 +96,18 @@ func TestPulseMaxTicketSOL(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseLiqMinUSD(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 15000}, {"15000", 15000}, {"20000", 20000}, {"0", 0}, // 0 disables (the half ticket returns)
+		{"abc", 15000}, {"-1", 15000}, {"NaN", 15000}, {"inf", 15000},
+	} {
+		t.Setenv("PULSE_LIQ_MIN_USD", tc.value)
+		if got := Load().PulseLiqMinUSD; got != tc.want {
+			t.Errorf("PULSE_LIQ_MIN_USD=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

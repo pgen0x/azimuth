@@ -20,7 +20,7 @@ from local_indicators import check_local_indicators
 from tz_util import local_time_str
 from dlmm_monitor import position_live_onchain, load_soul_dlmm_params as load_exit_params
 from dlmm_weights import ranking_weight_context
-from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_reject
+from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_reject, record_thin_liquidity_shadow
 from dlmm_reentry_shadow import record_reentry_blocked
 from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
@@ -1222,6 +1222,60 @@ def pulse_liq_half_usd():
     return value if math.isfinite(value) and value >= 0 else PULSE_LIQ_HALF_USD_DEFAULT
 
 
+# Pulse thin-liquidity refusal (2026-12-02): a pulse candidate whose KNOWN live
+# liquidity is below PULSE_LIQ_MIN_USD is refused instead of halved. Since
+# 2026-11-01 the sub-$15k band was 17% of pulse closes but 60% of the swap gap
+# and both -12% cash closes: a dump exit sells the token side far below the
+# datapi price, and R1's half ticket shrinks that loss without removing it.
+# Unknown depth keeps the halving (fail-open). 0 disables, restoring the halving.
+# Every refusal journals a candidate-watch row (source thin_liquidity_shadow) so
+# the price-path sampler follows the refused pool; dlmm_stats.py --thin-liq holds
+# the kill rule. The daemon ships its bar as pulse_liq_min_usd, which wins over
+# this process's env (an agent-run pipeline reads the Hermes profile env).
+PULSE_LIQ_MIN_USD_DEFAULT = 15000.0
+
+
+def _liq_bar(value):
+    """A usable USD bar (finite, >= 0; 0 disables) as a float, else None."""
+    if isinstance(value, str):
+        try:
+            value = float(value) if value.strip() else None
+        except ValueError:
+            return None
+    if type(value) not in (int, float) or not math.isfinite(value) or value < 0:
+        return None
+    return float(value)
+
+
+def pulse_liq_min_usd(candidate=None, env=None):
+    """The thin-liquidity bar: the daemon's pulse_liq_min_usd on the candidate, else
+    PULSE_LIQ_MIN_USD from this process's env, else the default. Malformed or
+    negative values are ignored."""
+    env = os.environ if env is None else env
+    shipped = candidate.get("pulse_liq_min_usd") if isinstance(candidate, dict) else None
+    if type(shipped) in (int, float):
+        bar = _liq_bar(shipped)
+        if bar is not None:
+            return bar
+    bar = _liq_bar(env.get("PULSE_LIQ_MIN_USD"))
+    return PULSE_LIQ_MIN_USD_DEFAULT if bar is None else bar
+
+
+def thin_liquidity_evidence(candidate, mode):
+    """Reject evidence when a pulse candidate's KNOWN live liquidity is under the
+    bar, else None. Reads the depth predeploy_live_gate_reject recorded, so it runs
+    after that gate; unknown depth and a 0 bar return None (the halving applies)."""
+    if mode != "pulse" or not isinstance(candidate, dict):
+        return None
+    bar = pulse_liq_min_usd(candidate)
+    gates = candidate.get("entry_live_gates")
+    liquidity = gates.get("pool_liquidity_usd") if isinstance(gates, dict) else None
+    if (bar == 0 or type(liquidity) not in (int, float) or not math.isfinite(liquidity)
+            or liquidity < 0 or liquidity >= bar):
+        return None
+    return {"liquidity_usd": float(liquidity), "liq_min_usd": bar}
+
+
 # Pulse deep-pool upsize (2026-11-30): x PULSE_LIQ_UP_MULT when the live pool
 # liquidity is at least PULSE_LIQ_UP_USD. Deep pools were the only depth band
 # with a positive pool-clustered CI and the thinnest loss tail, while most of
@@ -2395,6 +2449,14 @@ def main():
                     record_pipeline_reject(PROFILE_DIR, mode, "live_gate", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
                     print(f"Skipping {c['name']} - live gate rejected: {rejection}")
                     continue
+                thin = thin_liquidity_evidence(c, mode)
+                if thin is not None:
+                    record_thin_liquidity_shadow(PROFILE_DIR, mode, c, thin)
+                    record_pipeline_reject(PROFILE_DIR, mode, "thin_liquidity", c.get("pool"), c.get("base_mint"),
+                                           c.get("sol_is_x"), c.get("name"), extra=thin)
+                    print(f"Skipping {c['name']} - thin liquidity: ${thin['liquidity_usd']:,.0f} "
+                          f"below PULSE_LIQ_MIN_USD ${thin['liq_min_usd']:,.0f}")
+                    continue
             winner = c
             break
         if not winner:
@@ -2464,10 +2526,20 @@ def main():
                                        extra=evidence)
             print(f"Aborting deploy: live gate rejected: {rejection}")
             sys.exit(0)
+        thin = thin_liquidity_evidence(winner, mode)
+        if thin is not None:
+            record_thin_liquidity_shadow(PROFILE_DIR, mode, winner, thin)
+            record_pipeline_reject(PROFILE_DIR, mode, "thin_liquidity", winner.get("pool"), winner.get("base_mint"),
+                                   winner.get("sol_is_x"), winner.get("name"), extra=thin)
+            print(f"Aborting deploy: thin liquidity: ${thin['liquidity_usd']:,.0f} "
+                  f"below PULSE_LIQ_MIN_USD ${thin['liq_min_usd']:,.0f}")
+            sys.exit(0)
 
     # Pulse liquidity-scaled ticket, on the risk-sized paths only. It runs after
     # the live gate on purpose: the signal paths only learn the pool's live depth
-    # there. Halving lowers the price impact the gate already accepted.
+    # there. Halving lowers the price impact the gate already accepted. With the
+    # thin-liquidity refusal on, known depth under its bar never reaches here, so
+    # the halving covers unknown depth (and known depth when PULSE_LIQ_MIN_USD=0).
     if risk_sizing is not None:
         # The upsize may spend only what the wallet holds over the reserve and
         # the rent allowance, the same cash rule as the base ticket's check.

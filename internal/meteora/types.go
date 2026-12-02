@@ -136,6 +136,9 @@ type Candidate struct {
 	// PulseH24BarPct is the 24h downtrend bar the pipeline must apply to this
 	// pulse candidate (PULSE_MAX_ENTRY_H24_DROP_PCT). Absent on other modes.
 	PulseH24BarPct *float64 `json:"pulse_h24_bar_pct,omitempty"`
+	// PulseLiqMinUSD is the thin-liquidity bar the pipeline applies to this pulse candidate
+	// (PULSE_LIQ_MIN_USD, default 15000; 0 disables). Absent on other modes.
+	PulseLiqMinUSD *float64 `json:"pulse_liq_min_usd,omitempty"`
 	// MaxTicketSOL is the daemon's per-entry ticket ceiling (PULSE_MAX_TICKET_SOL, SOL), on every
 	// Solana candidate when set. The pipeline takes the lowest of this and its own env, so it can
 	// only lower a ticket. Absent when the daemon has no cap.
