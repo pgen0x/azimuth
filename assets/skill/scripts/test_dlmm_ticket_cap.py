@@ -13,7 +13,7 @@ MINIMUM = pipeline.CASH_POLICY["minimum_entry_lamports"] / 1e9
 
 @contextlib.contextmanager
 def env(cap=None, liq=None):
-    values = {k: v for k, v in os.environ.items() if k not in ("PULSE_MAX_TICKET_SOL", "PULSE_LIQ_HALF_USD")}
+    values = {k: v for k, v in os.environ.items() if k not in ("PULSE_MAX_TICKET_SOL", "PULSE_LIQ_HALF_USD", "PULSE_LIQ_UP_USD")}
     if cap is not None:
         values["PULSE_MAX_TICKET_SOL"] = cap
     if liq is not None:
@@ -74,7 +74,9 @@ class MainTailTests(unittest.TestCase):
                   "entry_live_gates": {"pool_liquidity_usd": liquidity}}
         rs = {"accepted_ticket_sol": deploy_sol, "ticket_cap_sol": cap, "ticket_capped": False} if sizing else None
         ns = {"liquidity_scaled_ticket": pipeline.liquidity_scaled_ticket, "mode": mode, "winner": winner,
-              "risk_sizing": rs, "deploy_sol": deploy_sol, "ticket_cap": cap}
+              "risk_sizing": rs, "deploy_sol": deploy_sol, "ticket_cap": cap,
+              "sol_balance": 10.0, "CASH_POLICY": pipeline.CASH_POLICY,
+              "PULSE_LIQ_UP_MULT": pipeline.PULSE_LIQ_UP_MULT}
         with env(), contextlib.redirect_stdout(io.StringIO()):
             exec(self.snippet, ns)
         return ns["deploy_sol"], ns["risk_sizing"]

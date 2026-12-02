@@ -83,6 +83,8 @@ jobs:
           python3 assets/skill/scripts/test_dlmm_bot_band.py
           python3 assets/skill/scripts/test_dlmm_two_neg_report.py
           python3 assets/skill/scripts/test_dlmm_downtrend_gate.py
+          python3 assets/skill/scripts/test_dlmm_liq_scaled_ticket.py
+          python3 assets/skill/scripts/test_dlmm_ticket_cap.py
           python3 assets/skill/scripts/test_dlmm_accounting.py
           python3 assets/skill/scripts/test_dlmm_accounting_asof.py
           python3 assets/skill/scripts/test_dlmm_recovered_close.py

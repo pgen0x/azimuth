@@ -103,3 +103,15 @@ def reentry_report(profile_dir, since=None, apply_realized=None):
                          "Same-mint re-entry <= 6h after a loss-class close (measurement)",
                          "for this cohort that verdict means ADOPT: raise the dump-class re-entry cooldown in "
                          "dlmm_monitor.py from 7200 to 21600 s (both cooldown_secs sites).")
+
+
+def is_liq_up(rec):
+    sizing = rec.get("risk_sizing")
+    return isinstance(sizing, dict) and sizing.get("liq_up") is True
+
+
+def liq_up_report(profile_dir, since=None, apply_realized=None):
+    return cohort_report(profile_dir, since, apply_realized, is_liq_up, "liq_up",
+                         "Pulse deep-pool upsize (PULSE_LIQ_UP_USD, x1.4)",
+                         "set PULSE_LIQ_UP_USD=0 in the profile env file (and the daemon env file "
+                         "when it runs the pipeline as DEPLOY_CMD).")

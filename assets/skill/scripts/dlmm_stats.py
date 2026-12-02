@@ -19,6 +19,7 @@ Usage:
   python3 dlmm_stats.py --h24 [--since YYYY-MM-DD]
   python3 dlmm_stats.py --fee-gate [--since YYYY-MM-DD]
   python3 dlmm_stats.py --reentry [--since YYYY-MM-DD]
+  python3 dlmm_stats.py --liq-up [--since YYYY-MM-DD]
 """
 import argparse
 import json
@@ -264,13 +265,21 @@ def main():
     ap.add_argument("--reentry", action="store_true",
                     help="Report pulse re-entries <= 6h after a loss-class close on the same mint "
                          "(measurement for the post-loss cooldown), and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry: only closes on or after "
-                                    "this UTC date (YYYY-MM-DD)")
+    ap.add_argument("--liq-up", action="store_true",
+                    help="Report pulse closes whose ticket was upsized on a deep pool (PULSE_LIQ_UP_USD), "
+                         "with the kill-rule verdict, and exit")
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up: only closes "
+                                    "on or after this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
 
     if cli.fee_gate:
         from dlmm_fee_gate import fee_gate_report
         print(fee_gate_report(PROFILE_DIR, cli.since, apply_realized))
+        return
+
+    if cli.liq_up:
+        from dlmm_cohort_report import liq_up_report
+        print(liq_up_report(PROFILE_DIR, cli.since, apply_realized))
         return
 
     if cli.h24 or cli.reentry:
