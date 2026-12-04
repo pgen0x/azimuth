@@ -391,5 +391,42 @@ class KillRuleTests(unittest.TestCase):
             cohort.exit_profile_report("/nonexistent", "legacy")
 
 
+class ReportFixTests(unittest.TestCase):
+    """2026-12-04 report fix: pre-P1 pulse rows are legacy; unreconciled p1 closes are shown."""
+    NOW, report, legacy = KillRuleTests.NOW, KillRuleTests.report, KillRuleTests.legacy
+
+    def test_close_profile_defaults_legacy_for_pulse_rows_without_the_field(self):
+        self.assertEqual(xp.close_profile({"mode": "pulse"}), "legacy")
+        self.assertEqual(xp.close_profile({"mode": "pulse", "exit_profile": None, "signal": {}}), "legacy")
+        self.assertEqual(xp.close_profile({"mode": "pulse", "exit_profile": "bogus"}), "legacy")
+        self.assertEqual(xp.close_profile({"mode": "pulse", "signal": {"exit_profile": "p1"}}), "p1")
+        self.assertIsNone(xp.close_profile({"mode": "casual"}))
+        self.assertIsNone(xp.close_profile(None))
+
+    def test_pre_p1_rows_with_no_or_null_field_fill_the_baseline(self):
+        rows = []
+        for i in range(12):
+            r = close(i, self.NOW - 3600 * (i + 1), 0.001, None)
+            if i % 2:
+                r["exit_profile"] = None   # journaled as null by the monitor's own field
+            rows.append(r)
+        rows.append(dict(close(99, self.NOW - 3600, 0.001, None), mode="casual"))  # never a baseline
+        text = self.report(rows + [close(1, self.NOW - 60, 0.001)])
+        self.assertIn("baseline = 12 legacy pulse closes", text)
+
+    def test_unreconciled_p1_closes_are_reported_as_pending(self):
+        waiting = dict(close(1, self.NOW - 60, -1e-9), pnl_basis="pre_swap_mark", pair="TOKEN-SOL")
+        text = self.report(self.legacy(5) + [waiting, close(2, self.NOW - 120, 0.001)])
+        self.assertIn(": 2 p1 closes;", text)
+        self.assertIn("p1 pending reconciliation: 1 (TOKEN-SOL)", text)
+        self.assertNotIn("pending reconciliation", self.report(self.legacy(5) + [close(2, self.NOW, 0.001)]))
+
+    def test_missing_journal_is_called_out(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            text = cohort.exit_profile_report(tmp, "p1", None, None, now=self.NOW)
+        self.assertIn("WARNING: no close journal at", text)
+        self.assertIn("baseline = 0 legacy", text)
+
+
 if __name__ == "__main__":
     unittest.main()

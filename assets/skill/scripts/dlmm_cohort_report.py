@@ -248,7 +248,9 @@ def exit_profile_report(profile_dir, profile="p1", since=None, apply_realized=No
     cutoff = since_ts(since)
     legacy_cutoff = now - EXIT_PROFILE_LEGACY_DAYS * 86400
     p1 = [r for r in closes if r["_cohort"] == "p1" and (r.get("ts") or 0) >= cutoff]
-    legacy = [r for r in closes if r["_cohort"] != "p1" and legacy_cutoff <= (r.get("ts") or 0) <= now]
+    # Every other pulse close is legacy, including the rows journaled before P1 had a field.
+    legacy = [r for r in closes if r["_cohort"] != "p1" and close_profile(r) == "legacy"
+              and legacy_cutoff <= (r.get("ts") or 0) <= now]
     stats = {"p1": summarize(p1), "legacy_30d": summarize(legacy)}
 
     def fmt(v, w=12, p=4):
@@ -272,6 +274,18 @@ def exit_profile_report(profile_dir, profile="p1", since=None, apply_realized=No
     lines = [f"Pulse exit profile P1 (PULSE_EXIT_PROFILE) since {since or 'the start of the journal'} (UTC): "
              f"{len(p1)} p1 closes; baseline = {len(legacy)} legacy pulse closes in the last "
              f"{EXIT_PROFILE_LEGACY_DAYS} days."]
+    journal = os.path.join(memories, "dlmm_closes.jsonl")
+    if not os.path.exists(journal):
+        # The usual cause: running the repo copy, whose PROFILE_DIR is the repo itself.
+        lines.append(f"WARNING: no close journal at {journal}. Run the profile's copy: "
+                     "<profile>/skills/solana-dlmm/scripts/dlmm_stats.py.")
+    pending = [r for r in p1 if r.get("pnl_basis") != "realized"]
+    if pending:
+        # Journaled but not yet joined by dlmm_realized (the accounting timer): counted in
+        # closes, absent from realized(n), never read as 0.
+        lines.append(f"p1 pending reconciliation: {len(pending)} "
+                     f"({', '.join(r.get('pair') or r.get('position') or '?' for r in pending[:5])}"
+                     f"{', ...' if len(pending) > 5 else ''}); not yet in dlmm_realized.jsonl.")
     lines.append(f"{'cohort':<11} closes pools realized(n)  realized SOL   mean/close  pool-clustered 95% CI    "
                  " mean %   worst %  worst-5%   SOL/day")
     rows_by = {"p1": p1, "legacy_30d": legacy}
