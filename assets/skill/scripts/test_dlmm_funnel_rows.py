@@ -35,11 +35,11 @@ class FunnelRowTests(unittest.TestCase):
         with patch.object(pipeline, 'PROFILE_DIR', str(self.profile)), \
                 patch.object(pipeline, 'load_signal_weights', return_value={}), \
                 patch.dict(os.environ, {'DLMM_REJECT_IDENTITY': '1'}):
-            kept = pipeline.apply_batch_conviction([weak, strong], 'pulse')
+            kept = pipeline.apply_batch_conviction([weak, strong], 'casual')
         self.assertEqual([c['name'] for c in kept], ['STRONG-SOL'])
         rows = self.rows('dlmm_pipeline_rejects.jsonl')
         self.assertEqual([(r['gate'], r['mode'], r['pool'], r['name']) for r in rows],
-                         [('conviction_floor', 'pulse', POOL, 'WEAK-SOL')])
+                         [('conviction_floor', 'casual', POOL, 'WEAK-SOL')])
 
     def test_conviction_floor_reject_stays_opt_in(self):
         weak = dict(name='WEAK-SOL', pool=POOL, base_mint=MINT, sol_is_x=False, score=10.0)
@@ -47,7 +47,7 @@ class FunnelRowTests(unittest.TestCase):
         with patch.object(pipeline, 'PROFILE_DIR', str(self.profile)), \
                 patch.object(pipeline, 'load_signal_weights', return_value={}), \
                 patch.dict(os.environ, env, clear=True):
-            self.assertEqual(pipeline.apply_batch_conviction([weak], 'pulse'), [])
+            self.assertEqual(pipeline.apply_batch_conviction([weak], 'casual'), [])
         self.assertEqual(self.rows('dlmm_pipeline_rejects.jsonl'), [])
 
     def test_deploy_verification_row(self):

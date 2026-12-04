@@ -13,7 +13,7 @@ pulse close, and judges the cohort:
   KEEP    otherwise
 
 Used by `dlmm_stats.py --two-neg` (dlmm_two_neg_report.py), `--h24`,
-`--reentry` and `--liq-up`. Unmeasured closes are counted, never read as 0.
+`--reentry`, `--liq-up` and `--relaxed` (which adds a tail test). Unmeasured closes are counted, never read as 0.
 `--thin-liq` judges a refusal instead (no closes): see thin_liq_report.
 """
 import json
@@ -117,6 +117,94 @@ def liq_up_report(profile_dir, since=None, apply_realized=None):
                          "Pulse deep-pool upsize (PULSE_LIQ_UP_USD, x1.4)",
                          "set PULSE_LIQ_UP_USD=0 in the profile env file (and the daemon env file "
                          "when it runs the pipeline as DEPLOY_CMD).")
+
+
+# Pulse gate relaxation, step 1 (dlmm_relaxed_gates.py): each relaxed gate is its own
+# cohort, judged by the shared rule above plus a TAIL test from the gate decomposition:
+# after >= 30 realized closes, REVERT when the cohort's worst-5% mean per close is worse
+# than "other"'s by more than 1.0 pp of deposit. An entry with several tags counts in each.
+TAIL_MIN_CLOSES = 30
+TAIL_GAP_PP = 1.0
+RELAXED = {
+    "conviction": ("Pulse conviction floor (PULSE_CONVICTION_FLOOR, old 30)",
+                   "set PULSE_CONVICTION_FLOOR=30 in the daemon env file (it ships the floor on every "
+                   "pulse candidate) and the profile env file, then restart the daemon."),
+    "pvp": ("Pulse PvP symbol conflict (PULSE_PVP_REJECT)",
+            "set PULSE_PVP_REJECT=true in the daemon env file and the profile env file, then restart "
+            "the daemon."),
+    "h1": ("Pulse h1 momentum bar (PULSE_MAX_ENTRY_H1_DROP, old -15)",
+           "set PULSE_MAX_ENTRY_H1_DROP=-15 in the daemon env file and the profile env file, then "
+           "restart the daemon."),
+}
+
+
+def worst5_pct(rows):
+    """Mean of the worst 5% (at least one) realized closes, as % of deposit, else None."""
+    vals = sorted(100.0 * r["pnl_sol"] / r["_deposit"] for r in rows
+                  if r.get("pnl_basis") == "realized" and type(r.get("pnl_sol")) in (int, float)
+                  and type(r.get("_deposit")) in (int, float) and r["_deposit"] > 0)
+    if not vals:
+        return None, 0
+    k = max(1, len(vals) // 20)
+    return sum(vals[:k]) / k, len(vals)
+
+
+def _deposits(closes, realized_path):
+    """Attach `_deposit` (SOL) from dlmm_realized.jsonl, else the close's own size."""
+    deposit = {}
+    for r in _rows(realized_path):
+        if r.get("position") and type(r.get("deposit_sol")) in (int, float):
+            deposit[r["position"]] = r["deposit_sol"]
+    for rec in closes:
+        rec["_deposit"] = deposit.get(rec.get("position"), rec.get("size_sol"))
+
+
+def tail_verdict(cohort_rows, other_rows):
+    """(REVERT, why) when the cohort's worst-5% is > TAIL_GAP_PP worse than other's, else None."""
+    mine, n = worst5_pct(cohort_rows)
+    theirs, _ = worst5_pct(other_rows)
+    if n < TAIL_MIN_CLOSES or mine is None or theirs is None:
+        return None
+    if mine < theirs - TAIL_GAP_PP:
+        return "REVERT", (f"worst-5% mean {mine:+.2f}% vs other {theirs:+.2f}% "
+                          f"(gap > {TAIL_GAP_PP:.1f} pp after {n} realized closes)")
+    return None
+
+
+def relaxed_report(profile_dir, gate, since=None, apply_realized=None):
+    """Kill-rule report for one relaxed pulse gate, with its overlap with the other two."""
+    from dlmm_relaxed_gates import GATES, TAG_KEYS, in_cohort
+    if gate not in GATES:
+        raise ValueError(f"unknown relaxed gate {gate!r}; one of {', '.join(GATES)}")
+    title, hint = RELAXED[gate]
+    label = f"relaxed_{gate}"
+    text = cohort_report(profile_dir, since, apply_realized, lambda r: in_cohort(r, gate), label, title, hint)
+    memories = os.path.join(profile_dir, "memories")
+    cutoff = since_ts(since)
+    closes = [r for r in _rows(os.path.join(memories, "dlmm_closes.jsonl"))
+              if r.get("mode") == "pulse" and not r.get("dry_run") and (r.get("ts") or 0) >= cutoff]
+    if apply_realized is not None:
+        apply_realized(closes, os.path.join(memories, "dlmm_realized.jsonl"))
+    _deposits(closes, os.path.join(memories, "dlmm_realized.jsonl"))
+    mine = [r for r in tag_cohorts(closes, lambda r: in_cohort(r, gate), "x") if r["_cohort"] == "x"]
+    other = [r for r in closes if r["_cohort"] != "x"]
+    lines = [text]
+    w_mine, n_mine = worst5_pct(mine)
+    w_other, _ = worst5_pct(other)
+    fmt = lambda v: f"{v:+.2f}%" if v is not None else "n/a"
+    lines.append(f"Tail: worst-5% mean per close {fmt(w_mine)} ({n_mine} realized) vs other {fmt(w_other)}.")
+    tail = tail_verdict(mine, other)
+    if tail:
+        lines.append(f"Kill rule ({label}) TAIL: {tail[0]}: {tail[1]}. Revert: {hint}")
+    lines.append(f"Tail rule: after >= {TAIL_MIN_CLOSES} realized closes, revert when the cohort's worst-5% "
+                 f"mean is worse than other's by > {TAIL_GAP_PP:.1f} pp. A tail REVERT overrides KEEP/WAIT.")
+    ids = {id(r) for r in mine}
+    for g in GATES:
+        if g == gate:
+            continue
+        theirs = {id(r) for r in tag_cohorts(closes, lambda r, g=g: in_cohort(r, g), "y") if r["_cohort"] == "y"}
+        lines.append(f"Overlap with relaxed_{g} ({TAG_KEYS[g]}): {len(ids & theirs)} of {len(ids)} {label} closes.")
+    return "\n".join(lines)
 
 
 # Pulse thin-liquidity refusal (PULSE_LIQ_MIN_USD). Unlike the cohorts above this

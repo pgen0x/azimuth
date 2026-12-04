@@ -1134,7 +1134,7 @@ class BriefTests(unittest.TestCase):
         t=out['ticket']
         self.assertEqual((t['base_ticket_sol'],t['minimum_entry_sol']),(0.1,0.1))  # 0.55*0.45 < 0.3 floor -> minimum ticket
         # A minimum-sized base ticket clears only once round(0.1*mult,2) reaches 0.10: mult 0.95, 36 points over the floor.
-        self.assertEqual(t['min_score']['pulse'],{'floor':30.0,'min_score':66.0})
+        self.assertEqual(t['min_score']['pulse'],{'floor':0.0,'min_score':66.0})
         self.assertEqual(c.entry_funnel(self.p,brief_run(),T,since,0.1)['ticket']['min_score']['pulse']['min_score'],None)
 
     def test_ticket_ceiling_matches_pipeline(self):
@@ -1160,16 +1160,18 @@ class BriefTests(unittest.TestCase):
         except Exception as e: self.skipTest('pipeline import unavailable: %r'%e)
         finally: sys.path.remove(str(scripts))
         self.assertEqual(c.CONVICTION_FLOOR,pipeline.BATCH_CONVICTION_FLOOR)
+        self.assertEqual(c.CONVICTION_SIZING_FLOOR,pipeline.CONVICTION_SIZING_FLOOR)
         pol=pipeline.CASH_POLICY;minimum=pol['minimum_entry_lamports']/1e9
         for i in range(0,1200,7):
             w=i/100
             self.assertEqual(c.deploy_ticket(w,pol),pipeline.compute_deploy_amount(w),w)
             base=c.deploy_ticket(w,pol)
             for mode,floor in c.CONVICTION_FLOOR.items():
-                for s in (floor-1,floor,floor+7.3,floor+20,floor+39.9,floor+50):
-                    self.assertEqual(c.risk_ticket(base,s,floor,minimum) if s>=floor else 0.0,
+                anchor=c.CONVICTION_SIZING_FLOOR[mode]
+                for s in (floor-1,floor,floor+7.3,floor+20,floor+39.9,floor+50,anchor+7.3,anchor+39.9):
+                    self.assertEqual(c.risk_ticket(base,s,anchor,minimum) if s>=floor else 0.0,
                                      pipeline.risk_scaled_ticket(base,s,mode)[0] if s>=floor else 0.0,(w,mode,s))
-                m=c.min_clearing_score(base,floor,minimum)
+                m=c.min_clearing_score(base,floor,minimum,anchor)
                 if m is not None:
                     self.assertGreater(pipeline.risk_scaled_ticket(base,m,mode)[0],0)
                     if m>floor: self.assertEqual(pipeline.risk_scaled_ticket(base,round(m-0.1,1),mode)[0],0.0)

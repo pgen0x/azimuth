@@ -1667,9 +1667,11 @@ def brief_funnel(memory, run, now, hours):
 
 # Entry funnel panel. The default start is the score-gate change this panel was built to watch;
 # brief/--funnel-since moves it. Constants below mirror dlmm_pipeline.py (compute_deploy_amount,
-# risk_scaled_ticket, BATCH_CONVICTION_FLOOR); test_collect.py pins the parity.
+# risk_scaled_ticket, BATCH_CONVICTION_FLOOR, CONVICTION_SIZING_FLOOR); test_collect.py pins the parity.
+# Pulse's gate floor is 0 since gate relax step 1, but its ticket still risk-scales from 30.
 FUNNEL_SINCE_DEFAULT=1793890800  # 2026-11-05T15:00:00Z
-CONVICTION_FLOOR={'casual':30.0,'multiday':12.0,'turnover':30.0,'pulse':30.0}
+CONVICTION_FLOOR={'casual':30.0,'multiday':12.0,'turnover':30.0,'pulse':0.0}
+CONVICTION_SIZING_FLOOR={**CONVICTION_FLOOR,'pulse':30.0}
 SCORE_BANDS=(('<50',None,50.0),('50-70',50.0,70.0),('>=70',70.0,None))
 ENTRY_GREP=FUNNEL_GREP+r'|Batch reject .* conviction score'
 CASH_POLICY_PATH='skills/solana-dlmm/scripts/dlmm_cash_policy.json'
@@ -1698,12 +1700,14 @@ def risk_ticket(base, score, floor, minimum):
     amount=round(base*mult,2) if mult<1.0 else base
     return amount if amount>=minimum else 0.0
 
-def min_clearing_score(base, floor, minimum):
-    """Lowest score (0.1 steps) that passes the conviction floor AND sizes to at least the minimum ticket."""
+def min_clearing_score(base, floor, minimum, anchor=None):
+    """Lowest score (0.1 steps) that passes the conviction floor AND sizes to at least the minimum ticket.
+    `anchor` is the floor the ticket risk-scales from (default: the gate floor)."""
     if not number(base) or base<minimum or base<=0: return None
-    for i in range(401):
+    anchor=floor if anchor is None else anchor
+    for i in range(401+max(0,int((anchor-floor)*10))):
         s=floor+i/10
-        if risk_ticket(base,s,floor,minimum)>=minimum: return round(s,1)
+        if risk_ticket(base,s,anchor,minimum)>=minimum: return round(s,1)
     return None
 
 def score_band(score):
@@ -1769,7 +1773,8 @@ def entry_funnel(profile, run, now, since=None, native_sol=None, native_as_of=No
         if number(native_sol):
             ticket['base_ticket_sol']=deploy_ticket(native_sol,policy)
             for mode,floor in sorted(CONVICTION_FLOOR.items()):
-                ticket['min_score'][mode]={'floor':floor,'min_score':min_clearing_score(ticket['base_ticket_sol'],floor,ticket['minimum_entry_sol'])}
+                ticket['min_score'][mode]={'floor':floor,'min_score':min_clearing_score(ticket['base_ticket_sol'],floor,ticket['minimum_entry_sol'],
+                                                                                         CONVICTION_SIZING_FLOOR[mode])}
         else: ticket['status']='no_native_balance'
     except (OSError,ValueError,KeyError,TypeError): ticket['status']='no_cash_policy'
     ticket['basis']=('compute_deploy_amount(latest dlmm_nav native_sol) with the profile cash policy; min_score = lowest score that passes '

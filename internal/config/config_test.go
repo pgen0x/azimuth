@@ -111,3 +111,39 @@ func TestPulseLiqMinUSD(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseRelaxedGates(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 0}, {"0", 0}, {"12.5", 12.5}, {"30", 30}, {"100", 100},
+		{"-1", 30}, {"100.1", 30}, {"thirty", 30}, {"NaN", 30},
+	} {
+		t.Setenv("PULSE_CONVICTION_FLOOR", tc.value)
+		if got := Load().PulseConvictionFloor; got != tc.want {
+			t.Errorf("PULSE_CONVICTION_FLOOR=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		want  bool
+	}{{"", false}, {"false", false}, {"true", true}, {"1", true}, {"yes", false}} {
+		t.Setenv("PULSE_PVP_REJECT", tc.value)
+		if got := Load().PulsePVPReject; got != tc.want {
+			t.Errorf("PULSE_PVP_REJECT=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 0}, {"off", 0}, {"0", 0}, {"-15", -15}, {"-30.5", -30.5},
+		{"5", -15}, {"-100", -15}, {"oops", -15}, {"NaN", -15}, {"-Inf", -15},
+	} {
+		t.Setenv("PULSE_MAX_ENTRY_H1_DROP", tc.value)
+		if got := Load().PulseMaxH1DropPct; got != tc.want {
+			t.Errorf("PULSE_MAX_ENTRY_H1_DROP=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

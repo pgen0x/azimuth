@@ -139,6 +139,13 @@ type Candidate struct {
 	// PulseLiqMinUSD is the thin-liquidity bar the pipeline applies to this pulse candidate
 	// (PULSE_LIQ_MIN_USD, default 15000; 0 disables). Absent on other modes.
 	PulseLiqMinUSD *float64 `json:"pulse_liq_min_usd,omitempty"`
+	// Gate relax step 1 (pulse only, applied by the pipeline): the conviction floor
+	// (PULSE_CONVICTION_FLOOR), whether a PvP symbol conflict still rejects
+	// (PULSE_PVP_REJECT), and the h1 momentum bar (PULSE_MAX_ENTRY_H1_DROP, 0 = off).
+	// Each wins over the pipeline's own env. Absent on other modes.
+	PulseConvictionFloor *float64 `json:"pulse_conviction_floor,omitempty"`
+	PulsePVPReject       *bool    `json:"pulse_pvp_reject,omitempty"`
+	PulseH1BarPct        *float64 `json:"pulse_h1_bar_pct,omitempty"`
 	// MaxTicketSOL is the daemon's per-entry ticket ceiling (PULSE_MAX_TICKET_SOL, SOL), on every
 	// Solana candidate when set. The pipeline takes the lowest of this and its own env, so it can
 	// only lower a ticket. Absent when the daemon has no cap.

@@ -26,6 +26,7 @@ from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
 from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag, batch_fee_bar
 from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
+import dlmm_relaxed_gates as relaxed_gates
 from dlmm_reentry_tag import reentry_tag
 
 CASH_POLICY = json.loads(Path(__file__).with_name('dlmm_cash_policy.json').read_text())
@@ -1173,7 +1174,20 @@ WEIGHTED_SIGNALS_HIGHER_IS_BETTER = (
 # Post-adjustment conviction floor per mode. Multiday batch scores naturally
 # run in the 20s (24h-window ratios), casual/turnover in the 60-90s — a single
 # absolute floor would either strangle multiday or wave everything through.
-BATCH_CONVICTION_FLOOR = {"casual": 30.0, "multiday": 12.0, "turnover": 30.0, "pulse": 30.0}
+# Pulse's floor is 0 since 2026-12-04 (gate relax step 1): PULSE_CONVICTION_FLOOR,
+# shipped by the daemon as pulse_conviction_floor, overrides it per candidate
+# (dlmm_relaxed_gates.py); dlmm_stats.py --relaxed conviction holds the kill rule.
+BATCH_CONVICTION_FLOOR = {"casual": 30.0, "multiday": 12.0, "turnover": 30.0, "pulse": 0.0}
+# The risk-scaled ticket keeps its old anchor: relaxing the pulse floor admits more
+# candidates but must not raise any ticket, so a score below 30 still sizes at 0.5x.
+CONVICTION_SIZING_FLOOR = {**BATCH_CONVICTION_FLOOR, "pulse": relaxed_gates.OLD_CONVICTION_FLOOR}
+
+
+def conviction_floor(mode, candidate=None):
+    """The floor a candidate's adjusted score must clear: pulse's relaxed one, else the mode's."""
+    if mode == "pulse":
+        return relaxed_gates.conviction_floor(candidate)
+    return BATCH_CONVICTION_FLOOR.get(mode, 12.0)
 
 
 
@@ -1195,7 +1209,7 @@ def risk_scaled_ticket(deploy_sol, score, mode):
         return deploy_sol, 1.0
     if type(score) not in (int, float) or not math.isfinite(score):
         return 0.0, 0.0
-    floor = BATCH_CONVICTION_FLOOR.get(mode, 12.0)
+    floor = CONVICTION_SIZING_FLOOR.get(mode, 12.0)
     margin = max(0.0, min(1.0, (float(score) - floor) / 40.0))
     multiplier = 0.5 + 0.5 * margin
     amount = round(deploy_sol * multiplier, 2) if multiplier < 1.0 else deploy_sol
@@ -1503,9 +1517,9 @@ def apply_batch_conviction(candidates, mode="multiday"):
                 c["_conviction_adj"] += wa
                 c["_conviction_notes"].append(f"weights{wa:+.1f}")
 
-    floor = BATCH_CONVICTION_FLOOR.get(mode, 12.0)
     kept = []
     for c in survivors:
+        floor = conviction_floor(mode, c)
         adj = c.get("_conviction_adj", 0.0)
         if adj:
             c["score"] = float(c.get("score", 0)) + adj
@@ -1514,6 +1528,12 @@ def apply_batch_conviction(candidates, mode="multiday"):
             record_pipeline_reject(PROFILE_DIR, mode, "conviction_floor", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
             print(f"Batch reject {c['name']} - conviction score {float(c.get('score', 0)):.1f} < {floor:.0f} {mode} floor")
             continue
+        # Kill-rule cohort (dlmm_stats.py --relaxed conviction): admitted below the old 30.
+        tag = relaxed_gates.conviction_tag(c.get("score")) if mode == "pulse" else None
+        if tag:
+            relaxed_gates.add_tag(c, "conviction", tag)
+            print(f"Conviction floor: {c['name']} score {tag['score']:.1f} admitted below the old pulse floor "
+                  f"{relaxed_gates.OLD_CONVICTION_FLOOR:.0f} (relaxed)")
         kept.append(c)
     return kept
 
@@ -2145,10 +2165,16 @@ def main():
             record_pipeline_reject(PROFILE_DIR, mode, "token_exposure_symbol", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
             print(f"Skipping {c['name']} - already exposed to token {c['base_symbol']} (symbol match)")
             continue
+        # Pulse journals a conflict instead of refusing it unless PULSE_PVP_REJECT
+        # (shipped as pulse_pvp_reject) is true; dlmm_stats.py --relaxed pvp.
         if check_pvp_conflict(c["base_symbol"], c["base_mint"]):
-            record_pipeline_reject(PROFILE_DIR, mode, "pvp", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
-            print(f"Skipping {c['name']} - PvP symbol conflict detected")
-            continue
+            if mode == "pulse" and not relaxed_gates.pvp_reject(c):
+                relaxed_gates.add_tag(c, "pvp", {"conflict": True})
+                print(f"PvP symbol conflict: {c['name']} admitted, pulse journals it only (relaxed)")
+            else:
+                record_pipeline_reject(PROFILE_DIR, mode, "pvp", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
+                print(f"Skipping {c['name']} - PvP symbol conflict detected")
+                continue
         cooldown_val, _, _ = run_command(f"redis-cli get \"sol:dlmm:cooldown:{c['base_symbol'].upper()}\"")
         if cooldown_val and cooldown_val != "(nil)":
             ttl_out, _, _ = run_command(f"redis-cli ttl \"sol:dlmm:cooldown:{c['base_symbol'].upper()}\"")
@@ -2245,10 +2271,17 @@ def main():
             record_pipeline_reject(PROFILE_DIR, mode, "momentum_m5_dump", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
             print(f"Skipping {c['name']} - dumping {m5:.1f}% in 5m (momentum screen)")
             continue
-        if h1 is not None and h1 < -15.0:
+        # Pulse's h1 bar is off by default (PULSE_MAX_ENTRY_H1_DROP, shipped as
+        # pulse_h1_bar_pct, 0 = off); other modes keep -15. dlmm_stats.py --relaxed h1.
+        h1_bar = relaxed_gates.h1_bar(c) if mode == "pulse" else relaxed_gates.OLD_H1_BAR
+        if h1 is not None and h1_bar is not None and h1 < h1_bar:
             record_pipeline_reject(PROFILE_DIR, mode, "momentum_h1", c.get("pool"), c.get("base_mint"), c.get("sol_is_x"), c.get("name"))
-            print(f"Skipping {c['name']} - 1h trend {h1:.1f}% < -15% (momentum screen)")
+            print(f"Skipping {c['name']} - 1h trend {h1:.1f}% < {h1_bar:g}% (momentum screen)")
             continue
+        h1_waiver = relaxed_gates.h1_tag(h1, h1_bar) if mode == "pulse" else None
+        if h1_waiver:
+            relaxed_gates.add_tag(c, "h1", h1_waiver)
+            print(f"Momentum screen: {c['name']} 1h trend {h1:.1f}% admitted below the old -15% bar (relaxed)")
         # Multi-timeframe trend gate: reject sustained downtrends even when h1 looks positive
         # (dead-cat bounce). This is the gate that would have rejected the Joby -30% h24 entry.
         #
@@ -2489,7 +2522,8 @@ def main():
             "minimum_entry_lamports": CASH_POLICY["minimum_entry_lamports"],
             # Score-band experiment: the rest of what decided this size.
             # requested_ticket_sol is compute_deploy_amount(wallet_native_sol).
-            "conviction_floor": BATCH_CONVICTION_FLOOR.get(mode, 12.0),
+            "conviction_floor": conviction_floor(mode, winner),
+            "conviction_sizing_floor": CONVICTION_SIZING_FLOOR.get(mode, 12.0),
             "wallet_native_sol": sol_balance,
             "entry_route": entry_route_label(cli, batch_mode),
         }
@@ -2748,6 +2782,7 @@ def main():
                              "volatility", "mcap", "holders", "tvl", "fee_pct",
                              "volume_tvl_ratio", "swap_count", "unique_traders",
                              "bot_holders_pct", "global_fees_sol", "bin_step",
+                             "is_pvp", "h1", "relaxed",
                              "entry_live_gates", "pool_cash_gate", "downtrend_gate", "reentry", "fee_gate")
                              if winner.get(key) is not None})
     if mode == "pulse":
