@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.32.0](https://github.com/pgen0x/azimuth/compare/v2.31.0...v2.32.0) (2026-12-04)
+
+
+### Features
+
+* **pipeline:** relax pulse conviction floor, PvP conflict and h1 gates with kill rules ([#365](https://github.com/pgen0x/azimuth/issues/365)) ([a262d07](https://github.com/pgen0x/azimuth/commit/a262d0745f1e47888d3181b2eea43b32722b83e9))
+
 ## [2.31.0](https://github.com/pgen0x/azimuth/compare/v2.30.1...v2.31.0) (2026-12-04)
 
 
