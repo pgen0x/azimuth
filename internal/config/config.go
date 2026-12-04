@@ -80,6 +80,10 @@ type Config struct {
 	PulseConvictionFloor float64
 	PulsePVPReject       bool
 	PulseMaxH1DropPct    float64
+	// PulseExitProfile (PULSE_EXIT_PROFILE) is the exit profile new pulse positions open
+	// with: "p1" (unset or empty; the default) or "legacy"; anything else is legacy. The
+	// monitor applies it; shipped on each pulse candidate as pulse_exit_profile.
+	PulseExitProfile string
 	// PulseMaxTicketSOL is the per-entry ticket ceiling (SOL) from PULSE_MAX_TICKET_SOL. 0 means
 	// unset: a malformed, non-finite or <= 0 value is unset too, so the pipeline keeps its own
 	// ceiling. Shipped on every Solana candidate as max_ticket_sol: the pipeline may run under the
@@ -530,6 +534,7 @@ func loadConfig() Config {
 		PulseConvictionFloor:  getConvictionFloor("PULSE_CONVICTION_FLOOR"),
 		PulsePVPReject:        getbool("PULSE_PVP_REJECT", false),
 		PulseMaxH1DropPct:     getH1DropBar("PULSE_MAX_ENTRY_H1_DROP"),
+		PulseExitProfile:      meteora.ParsePulseExitProfile(os.Getenv("PULSE_EXIT_PROFILE")),
 		PulseMaxTicketSOL:     getMaxTicketSOL("PULSE_MAX_TICKET_SOL"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),

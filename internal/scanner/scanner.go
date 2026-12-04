@@ -326,6 +326,8 @@ func (s *Scanner) Run(ctx context.Context) {
 			s.cfg.PulseLiqMinUSD)
 		log.Printf("scanner: pulse relaxed gates (conviction_floor=%g, pvp_reject=%v, h1_drop_max=%s, applied by the pipeline)",
 			s.cfg.PulseConvictionFloor, s.cfg.PulsePVPReject, h1BarLabel(s.cfg.PulseMaxH1DropPct))
+		log.Printf("scanner: pulse exit profile (exit_profile=%s, applied by the monitor to new positions)",
+			meteora.ParsePulseExitProfile(s.cfg.PulseExitProfile))
 	}
 	if s.cfg.EnableRobinhood || s.cfg.EnableRobinhoodMature || s.cfg.EnableRobinhoodLadder ||
 		s.cfg.EnableRobinhoodStockLadder || s.cfg.EnableRobinhoodPulseLadder ||
@@ -1157,6 +1159,8 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 				h1 = meteora.OldPulseMaxH1DropPct
 			}
 			cand.PulseConvictionFloor, cand.PulsePVPReject, cand.PulseH1BarPct = &floor, &pvpReject, &h1
+			// A zero-value Config (tests, embedders) still ships a valid profile.
+			cand.PulseExitProfile = meteora.ParsePulseExitProfile(s.cfg.PulseExitProfile)
 		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct

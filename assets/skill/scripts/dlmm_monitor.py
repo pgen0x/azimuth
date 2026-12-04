@@ -12,6 +12,11 @@ import urllib.request
 from decimal import Decimal
 from local_indicators import check_local_indicators
 from tz_util import local_date_str, local_time_str
+import dlmm_exit_profile as exit_profile
+
+# main() rebinds p1_pos per position (exit_profile.is_p1). This module default keeps the
+# legacy rule chain for any code that runs a slice of main() outside it.
+p1_pos = False
 
 METEORA_PORTFOLIO_API = "https://dlmm.datapi.meteora.ag/portfolio/open"
 
@@ -462,8 +467,17 @@ def pulse_hold_canary_arm(position):
     return "B" if int(hashlib.sha256(position.encode()).hexdigest()[:8], 16) % 2 == 1 else "A"
 
 
+def hold_canary_arm(meta, position):
+    """The canary arm journaled on a close: None for non-pulse and for p1 positions."""
+    if meta.get("mode") != "pulse" or exit_profile.is_p1(meta):
+        return None
+    return pulse_hold_canary_arm(position)
+
+
 def yield_grace_minutes_for(meta, position, pulse_minutes, default_minutes):
-    """Yield-check grace for one position; arm B of the canary is the only change."""
+    """Yield-check grace for one position; arm B of the canary is the only change.
+    P1 supersedes the canary (2026-12-04): a p1 position has no yield check, so it is
+    never assigned an arm (see hold_canary_arm)."""
     if meta.get("mode") != "pulse":
         return default_minutes
     return PULSE_HOLD_CANARY_MINUTES if pulse_hold_canary_arm(position) == "B" else pulse_minutes
@@ -1045,8 +1059,11 @@ def reentry_shadow_qualifies(close_reason, pnl_pct, active_bin, upper_bin):
     bin; unknown bins never qualify), any trailing take-profit, or a fast-out
     dump exit that still closed in profit. Pure: no I/O."""
     reason = close_reason or ""
-    if reason.startswith(("Pumped far above range", "Trailing")):
+    if reason.startswith(("Pumped far above range", "Trailing",
+                          "P1 take-profit", "P1 far above range", "P1 trailing")):
         return True
+    if reason.startswith("P1 out of range"):
+        return active_bin is not None and upper_bin is not None and active_bin > upper_bin
     if reason.startswith("Out of Range"):
         return active_bin is not None and upper_bin is not None and active_bin > upper_bin
     if reason.startswith("Fast-out dump exit"):
@@ -1118,8 +1135,12 @@ def log_close(pool, pair, meta, pos_addr, pnl_pct, realized_sol, fee_per_tvl_24h
         "pnl_sol": round(float(realized_sol), 9) if realized_sol is not None else None,
         "fee_per_tvl_24h": round(float(fee_per_tvl_24h), 4),
         "age_min": round(float(age_min), 1),
-        # Canary arm (PULSE_HOLD_CANARY); null when the flag is off or the mode is not pulse.
-        "hold_canary_arm": pulse_hold_canary_arm(pos_addr) if meta.get("mode") == "pulse" else None,
+        # Canary arm (PULSE_HOLD_CANARY); null when the flag is off, the mode is not pulse,
+        # or the position runs the P1 exit profile (P1 supersedes the canary).
+        "hold_canary_arm": hold_canary_arm(meta, pos_addr),
+        # Pulse exit profile the position opened with ("p1" | "legacy"); null off pulse.
+        # dlmm_stats.py --exit-profile p1 splits the book on it.
+        "exit_profile": exit_profile.position_profile(meta) if meta.get("mode") == "pulse" else None,
         "reason": reason,
         "txs": txs,
         "dry_run": bool(dry_run),
@@ -1918,7 +1939,10 @@ def build_report_row(pos_addr, pair, pool, meta, pool_liquidity_usd, pnl_pct, pn
         "trailing_active": trailing_active,
         "ai_hold_active": ai_hold_active,
         "triggered_rules": [close_reason] if close_reason else [],
-        "hard_rule": close_reason and ("Stop-Loss" in close_reason or "Pumped far" in close_reason),
+        "hard_rule": close_reason and ("Stop-Loss" in close_reason or "Pumped far" in close_reason
+                                       or exit_profile.is_p1_reason(close_reason)),
+        # "p1" positions have no AI-deferrable exit; the exit-review gate skips them.
+        "exit_profile": exit_profile.position_profile(meta) if meta.get("mode") == "pulse" else None,
     }
 
 def render_status_report(report_rows, sol_price_usd, trailing_trigger_pct, min_fee_tvl_24h_limit, max_oor_minutes, header_label="DLMM Position Status"):
@@ -2443,6 +2467,9 @@ def main():
             continue
             
         # Get current pool price and active bin, preferring proved native LP value.
+        # Exit profile this position opened with (dlmm_exit_profile.py): a p1 pulse
+        # position runs the P1 exits below instead of the legacy pulse chain.
+        p1_pos = exit_profile.is_p1(meta)
         active_price = entry_price
         active_bin = None  # Entry-time bin is not a current observation after an RPC failure.
         in_range = True
@@ -2680,10 +2707,17 @@ def main():
                 effective_trigger = max(2.0, min(trailing_trigger_pct, trailing_trigger_pct * (fee_per_tvl_24h / 30.0)))
             else:
                 effective_trigger = trailing_trigger_pct
-        if not trailing_active and pnl_pct >= effective_trigger:
+        if not p1_pos and not trailing_active and pnl_pct >= effective_trigger:
             trailing_active = True
             print(f"🔥 Trailing TP activated for {pair}! Trigger {effective_trigger:.1f}% (fee/TVL {fee_per_tvl_24h:.1f}%) reached at {pnl_pct:.2f}% PnL")
-            
+        if p1_pos:
+            # P1 arms only on a CONFIRMED peak: >= +1.2% on 2 consecutive ticks.
+            was_armed = bool(meta.get("trailing_active", False))
+            peak_pnl, trailing_active = exit_profile.update_trailing(meta, pnl_pct)
+            if trailing_active and not was_armed:
+                print(f"🔥 P1 trailing armed for {pair}: {pnl_pct:.2f}% >= +{exit_profile.TRAIL_ARM_PCT}% "
+                      f"on {exit_profile.TRAIL_CONFIRM_TICKS} consecutive ticks")
+
         meta["peak_pnl"] = peak_pnl
         meta["trailing_active"] = trailing_active
         if not is_dry_run_stored:
@@ -2696,7 +2730,9 @@ def main():
         emergency_reason = None
 
         # 1. Trailing Take-Profit Exit Check — ratchet floor instead of flat drop
-        if trailing_active:
+        # P1 positions skip every legacy pulse rule (1 to 5f below, rails excepted) and are
+        # decided by exit_profile.decide after 5f.
+        if trailing_active and not p1_pos:
             drop_from_peak = peak_pnl - pnl_pct
             floor_pct = trailing_floor_pct(peak_pnl, effective_drop)
             print(f"ℹ️ Trailing TP active: Peak PnL {peak_pnl:.2f}% | Current PnL {pnl_pct:.2f}% | Ratchet floor: {floor_pct:.2f}%")
@@ -2730,7 +2766,7 @@ def main():
         # ratchet and by the fast-out), and only for the tight modes, whose band
         # is small enough that a 1.5-point giveback is a reversal rather than
         # noise. See GIVEBACK_ARM_PCT for the closes that motivated it.
-        if (not close_reason and is_tight_tp_pos and not trailing_active
+        if (not close_reason and is_tight_tp_pos and not trailing_active and not p1_pos
                 and peak_pnl >= GIVEBACK_ARM_PCT
                 and (peak_pnl - pnl_pct) >= GIVEBACK_DROP_PCT):
             close_reason = (f"Peak-giveback stop (peak {peak_pnl:+.2f}%, now {pnl_pct:+.2f}% — "
@@ -2747,7 +2783,7 @@ def main():
             close_reason = f"EMERGENCY Stop-Loss ({pnl_pct:.2f}% <= {emergency_floor_pct:.1f}% floor) — bypasses grace/holds"
             emergency_close = True
             emergency_reason = close_reason
-        elif pnl_pct <= stop_loss_pct:
+        elif pnl_pct <= stop_loss_pct and not p1_pos:
             # Only where the base read the indexed position anyway (no portfolio row, real position)
             # and only when grace is otherwise possible. The emergency branch above never waits.
             if (age_minutes_sl < 15 and in_range and not fee_yield_available and native_mark_valid
@@ -2762,7 +2798,7 @@ def main():
                 close_reason = f"Hard Stop-Loss hit ({pnl_pct:.2f}% <= {stop_loss_pct}%)"
 
         # 3. Pumped Far Above Range Check
-        if active_bin is not None and upper_bin is not None:
+        if not p1_pos and active_bin is not None and upper_bin is not None:
             if active_bin > upper_bin + max_bins_pumped_above:
                 close_reason = f"Pumped far above range (Active bin {active_bin} > Upper bin {upper_bin} + {max_bins_pumped_above})"
 
@@ -2835,7 +2871,7 @@ def main():
         # only is_turnover_churn can, and that already requires realized_sol > 0.
         # Guarded by `not close_reason` so it never clobbers an emergency reason
         # (rug velocity / emergency SL) already set above.
-        if (not close_reason and active_bin is not None and lower_bin is not None
+        if (not close_reason and active_bin is not None and lower_bin is not None and not p1_pos
                 and active_bin < lower_bin - max_bins_pumped_above):
             gap_bins = lower_bin - active_bin
             if oor_token_side:
@@ -2845,6 +2881,7 @@ def main():
             else:
                 close_reason = (f"Gapped far below range (active bin {active_bin} is {gap_bins} bins below "
                                 f"lower bin {lower_bin}, limit {max_bins_pumped_above})")
+        minutes_oor = None
         if meta.get("mode") == "turnover":
             # Asymmetric here too: token-side is a decaying bag (fast fuse),
             # SOL-side is frozen SOL that may yet walk back into range or pump
@@ -2856,6 +2893,8 @@ def main():
             oor_limit_minutes = min(max_oor_minutes, oor_downside_max_minutes)
         else:
             oor_limit_minutes = max_oor_minutes
+        if p1_pos:
+            oor_limit_minutes = exit_profile.OOR_MINUTES  # P1: 5 min on either side
         if not in_range:
             oor_val, _, _ = run_command(f"redis-cli get {oor_key}")
             if not oor_val or oor_val == "(nil)":
@@ -2865,7 +2904,7 @@ def main():
                 oor_start = int(oor_val)
                 minutes_oor = (now - oor_start) / 60.0
                 print(f"🔴 Position {pair} has been Out of Range for {minutes_oor:.1f} minutes.")
-                if minutes_oor >= oor_limit_minutes:
+                if minutes_oor >= oor_limit_minutes and not p1_pos:
                     # 4b. Downside recovery grace ("OOR downside + volume
                     # recovering → consider waiting"): if the 5m candle is green at fuse
                     # expiry, price is walking back toward the range — one
@@ -2905,7 +2944,7 @@ def main():
             # minutes in which to hand the win back, so turnover takes the lock
             # as well; it still re-centers, because a profitable close is
             # exactly what is_turnover_churn routes back into the loop.
-            if oor_sol_side and pnl_pct >= OOR_UPSIDE_TP_PCT:
+            if oor_sol_side and pnl_pct >= OOR_UPSIDE_TP_PCT and not p1_pos:
                 close_reason = (f"OOR SOL-side profit lock ({pnl_pct:+.2f}% >= +{OOR_UPSIDE_TP_PCT}% "
                                 f"with position fully in SOL) — banking the frozen win")
         else:
@@ -2929,7 +2968,7 @@ def main():
         # another candidate should have. See MIN_FEE_TVL_24H_TIGHT_LIMIT.
         yield_limit = (min_fee_tvl_24h_tight_limit if is_tight_tp_pos
                        else min_fee_tvl_24h_limit)
-        if age_minutes >= yield_grace_minutes and fee_yield_available:
+        if age_minutes >= yield_grace_minutes and fee_yield_available and not p1_pos:
             if fee_per_tvl_24h < yield_limit:
                 close_reason = f"Low yield (Fee/TVL 24h: {fee_per_tvl_24h:.2f}% < {yield_limit}% after {age_minutes:.1f}m)"
 
@@ -2956,7 +2995,7 @@ def main():
         # unconfirmed leg at -6% and the unconditional floor at -8%.
         downtrend_pnl_limit = (DOWNTREND_PNL_TIGHT_PCT if is_tight_tp_pos
                                else DOWNTREND_PNL_PCT)
-        if (not close_reason and price_change_h1 is not None
+        if (not close_reason and not p1_pos and price_change_h1 is not None
                 and price_change_h1 <= DOWNTREND_1H_PCT and pnl_pct <= downtrend_pnl_limit):
             close_reason = (f"Sustained downtrend dump (1h {price_change_h1:+.1f}% <= {DOWNTREND_1H_PCT}% "
                             f"& PnL {pnl_pct:.2f}% <= {downtrend_pnl_limit}%) — exit before the SL floor")
@@ -2972,7 +3011,7 @@ def main():
         # aggregated the decline.
         downtrend_pnl_only_limit = (DOWNTREND_PNL_ONLY_TIGHT_PCT if is_tight_tp_pos
                                     else DOWNTREND_PNL_ONLY_PCT)
-        if not close_reason and pnl_pct <= downtrend_pnl_only_limit:
+        if not close_reason and not p1_pos and pnl_pct <= downtrend_pnl_only_limit:
             close_reason = (f"Downtrend dump, unconfirmed (PnL {pnl_pct:.2f}% <= "
                             f"{downtrend_pnl_only_limit}%, no 1h confirmation) — exit before the SL floor")
 
@@ -2984,7 +3023,7 @@ def main():
         # still in profit, realize the profit NOW instead of waiting for the
         # floor breach. "dump" in the reason routes the 2h cooldown path.
         # Fail-open: missing m5 never fires.
-        if (not close_reason and trailing_active and price_change_m5 is not None
+        if (not close_reason and not p1_pos and trailing_active and price_change_m5 is not None
                 and price_change_m5 <= FAST_EXIT_M5_PCT and pnl_pct >= TRAILING_MIN_LOCK_PCT):
             close_reason = (f"Fast-out dump exit (5m {price_change_m5:+.1f}% <= {FAST_EXIT_M5_PCT}% "
                             f"with PnL {pnl_pct:+.2f}%, peak {peak_pnl:+.2f}%) — realizing before floor gap-through")
@@ -2994,7 +3033,7 @@ def main():
         # still happening. Tight modes only, and it stays strictly above the rug
         # velocity rail (RUG_M5_PCT, -20%), which remains the emergency class.
         # Fail-open: missing m5 never fires. "dump" routes the cooldown path.
-        if (not close_reason and is_tight_tp_pos and price_change_m5 is not None
+        if (not close_reason and not p1_pos and is_tight_tp_pos and price_change_m5 is not None
                 and price_change_m5 <= FAST_EXIT_M5_PCT
                 and pnl_pct <= FAST_EXIT_UNDERWATER_PNL_PCT):
             close_reason = (f"Fast-out dump exit, underwater (5m {price_change_m5:+.1f}% <= "
@@ -3009,7 +3048,7 @@ def main():
         # capital out. Requires live position fee data (fail-open),
         # a settled position (age >= FEE_STALL_MIN_AGE_MINUTES), and skips
         # armed winners — the trailing ratchet owns those.
-        if (not close_reason and bp and not trailing_active
+        if (not close_reason and not p1_pos and bp and not trailing_active
                 and age_minutes >= FEE_STALL_MIN_AGE_MINUTES):
             unclaimed_fees_sol = float(bp.get("unclaimed_fees_sol") or 0.0)
             position_value_sol = float(bp.get("balances_sol") or 0.0)
@@ -3055,6 +3094,25 @@ def main():
                 and not trailing_active and age_minutes >= turnover_max_hold_minutes):
             close_reason = (f"Stale ticket re-pin ({age_minutes:.0f}m in range, peak {peak_pnl:+.2f}% "
                             f"never armed the {effective_trigger:.1f}% ratchet, fee/TVL {fee_per_tvl_24h:.1f}%)")
+
+        # 5g. Pulse exit profile P1 (dlmm_exit_profile.py): TP +5%, trailing 1.2/0.6 on a
+        # confirmed peak, OOR 5m either side, +-10 bins past the range at once, price-leg SL
+        # -4% and a 240m cap, on SOL net PnL. The rails above (emergency SL floor, rug
+        # velocity, thin liquidity) still fire and win; nothing else in the legacy chain
+        # ran for this position. Every reason starts with "P1 " and is non-deferrable.
+        if p1_pos:
+            p1_fees = (bp or {}).get("unclaimed_fees_sol")
+            if p1_fees is None and isinstance(pnl_data, dict):
+                p1_fees = pnl_data.get("unclaimed_fees_sol")
+            p1_reason = exit_profile.decide(
+                pnl_pct, peak_pnl, trailing_active,
+                price_leg=exit_profile.price_leg_pct(pnl_pct, p1_fees, meta.get("size_sol")),
+                active_bin=active_bin, lower_bin=lower_bin, upper_bin=upper_bin,
+                in_range=in_range, minutes_oor=minutes_oor, token_side=oor_token_side,
+                age_minutes=age_minutes)
+            if p1_reason and not emergency_close:
+                close_reason = p1_reason
+                drop_from_peak = peak_pnl - pnl_pct
 
         # An emergency reason must not be diluted by a softer rule that fired after it
         # (pumped-above / OOR / low-yield all overwrite close_reason unconditionally).
@@ -3202,8 +3260,14 @@ def main():
                         print(f"Partial harvested position tracked successfully: {new_pos}")
                     continue
 
-        close_reason, protected_risk_exit = protect_tight_exit(
-            close_reason, meta.get("mode"), pnl_pct, price_change_h1, emergency_close)
+        # Risk protection. A P1 exit (and any rail) is non-deferrable: neither an exit
+        # indicator nor an AI hold may postpone it. P1 also skips protect_tight_exit's
+        # -2.5% downtrend floor, which P1 replaces with its -4% price-leg stop.
+        if p1_pos:
+            protected_risk_exit = bool(close_reason)
+        else:
+            close_reason, protected_risk_exit = protect_tight_exit(
+                close_reason, meta.get("mode"), pnl_pct, price_change_h1, emergency_close)
 
         # A risk exit remains executable through BOTH indicator and AI holds.
         # Thesis-mode discretionary exits retain their existing timing checks.

@@ -146,6 +146,10 @@ type Candidate struct {
 	PulseConvictionFloor *float64 `json:"pulse_conviction_floor,omitempty"`
 	PulsePVPReject       *bool    `json:"pulse_pvp_reject,omitempty"`
 	PulseH1BarPct        *float64 `json:"pulse_h1_bar_pct,omitempty"`
+	// PulseExitProfile is the exit profile the monitor gives a position opened from this
+	// pulse candidate (PULSE_EXIT_PROFILE: "p1" default, or "legacy"). It wins over the
+	// pipeline's own env, and the position keeps it for life. Absent on other modes.
+	PulseExitProfile string `json:"pulse_exit_profile,omitempty"`
 	// MaxTicketSOL is the daemon's per-entry ticket ceiling (PULSE_MAX_TICKET_SOL, SOL), on every
 	// Solana candidate when set. The pipeline takes the lowest of this and its own env, so it can
 	// only lower a ticket. Absent when the daemon has no cap.

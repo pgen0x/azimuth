@@ -57,7 +57,7 @@ existing HEALTH GUARD still refuses a genuinely healthy position regardless
 of what the LLM asks, and the cron's prompt is never allowed to pass
 `--force`. The rules stay authoritative in every case: the emergency SL
 floor, rug velocity, thin liquidity and a trailing drop >= 3% all bypass a
-hold in code. Every hold is journaled (`<profile>/memories/ai_holds.jsonl`)
+hold in code, and so does every exit of a pulse position on the P1 exit profile. Every hold is journaled (`<profile>/memories/ai_holds.jsonl`)
 and counted onto the eventual close record as `ai_holds`; an early close is
 journaled like any other close, distinguished by its `reason` prefix
 (`AI early-close:`) rather than a new field, so held/unheld and
@@ -281,6 +281,26 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
     >= 30 closes revert when its worst-5% is > 1 pp worse than other's) and
     prints the overlaps. `momentum_m5_dump` (step 2) and `downtrend_h6` are
     unchanged.
+    Pulse EXITS run a profile since 2026-12-04 (`dlmm_exit_profile.py`):
+    `PULSE_EXIT_PROFILE` = `p1` (default) | `legacy` (anything else). The daemon
+    ships it as `pulse_exit_profile` (logs `scanner: pulse exit profile`), the
+    pipeline journals it on the entry (`exit_profile`, `signal.exit_profile`), and
+    the monitor reads the POSITION's profile, never the env, so flipping the switch
+    only changes new entries; a position without one is legacy. P1, on SOL net PnL
+    each 20s tick: TP +5%; trailing arms after 2 consecutive ticks >= +1.2% and
+    closes on a 0.6 pp drop from the peak; OOR >= 5m on either side; more than 10
+    bins past either edge closes at once; price-leg SL -4% (net minus unclaimed
+    fees) instead of -8%; 240m cap. P1 drops the low-yield check (and the 60m
+    yield idea the replay rejected), the hold canary, peak-giveback, both fast-out
+    and both downtrend legs, fee-pace death, the OOR profit lock and recovery
+    grace. The emergency SL floor, rug velocity and thin-liquidity rails stay and
+    win. Every P1 reason starts `P1 ` and is non-deferrable: no AI hold or exit
+    indicator can postpone it, and the exit-review gate never wakes for a p1
+    position. Close rows carry `exit_profile`, `peak_pnl`, `trailing_armed`;
+    `dlmm_stats.py --exit-profile p1 [--since]` holds the kill rule (revert to
+    legacy on any close < -0.03 SOL; after >= 15 realized closes when mean and CI
+    upper < 0; after >= 30 when worst-5% is > 1.5 pp worse than the last 30 days of
+    legacy pulse closes).
   - `pvp.go` — best-effort same-symbol rival detection (fail-open, advisory):
     flags candidates whose ticker is contested by an established token with
     its own live DLMM pool (`is_pvp` + rival stats); never rejects.

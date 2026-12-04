@@ -25,7 +25,7 @@ def first_low_yield_close(position, mode, ages, flag):
             scope = dict(meta={'deployed_at': 0, 'mode': mode}, now=age * 60, pos_addr=position,
                          pulse_min_age_before_yield_check=30, min_age_before_yield_check=60,
                          min_fee_tvl_24h_tight_limit=5, min_fee_tvl_24h_limit=1, is_tight_tp_pos=True,
-                         fee_per_tvl_24h=0, fee_yield_available=True, close_reason=None)
+                         fee_per_tvl_24h=0, fee_yield_available=True, close_reason=None, p1_pos=False)
             exec(compile(YIELD_BLOCK, monitor.__file__, 'exec'), vars(monitor) | scope, scope)
             if scope['close_reason'] and 'Low yield' in scope['close_reason']:
                 return age

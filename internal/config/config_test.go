@@ -147,3 +147,15 @@ func TestPulseRelaxedGates(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseExitProfile(t *testing.T) {
+	for _, tc := range []struct{ value, want string }{
+		{"", "p1"}, {"p1", "p1"}, {"P1", "p1"}, {" p1 ", "p1"}, {"legacy", "legacy"},
+		{"LEGACY", "legacy"}, {"p2", "legacy"}, {"off", "legacy"},
+	} {
+		t.Setenv("PULSE_EXIT_PROFILE", tc.value)
+		if got := Load().PulseExitProfile; got != tc.want {
+			t.Errorf("PULSE_EXIT_PROFILE=%q: got %q, want %q", tc.value, got, tc.want)
+		}
+	}
+}

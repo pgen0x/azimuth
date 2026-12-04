@@ -13,7 +13,8 @@ pulse close, and judges the cohort:
   KEEP    otherwise
 
 Used by `dlmm_stats.py --two-neg` (dlmm_two_neg_report.py), `--h24`,
-`--reentry`, `--liq-up` and `--relaxed` (which adds a tail test). Unmeasured closes are counted, never read as 0.
+`--reentry`, `--liq-up`, `--relaxed` (which adds a tail test) and `--exit-profile p1`
+(which judges an exit profile against 30 days of legacy pulse closes, with a tail test). Unmeasured closes are counted, never read as 0.
 `--thin-liq` judges a refusal instead (no closes): see thin_liq_report.
 """
 import json
@@ -159,15 +160,15 @@ def _deposits(closes, realized_path):
         rec["_deposit"] = deposit.get(rec.get("position"), rec.get("size_sol"))
 
 
-def tail_verdict(cohort_rows, other_rows):
-    """(REVERT, why) when the cohort's worst-5% is > TAIL_GAP_PP worse than other's, else None."""
+def tail_verdict(cohort_rows, other_rows, gap_pp=TAIL_GAP_PP, other_label="other"):
+    """(REVERT, why) when the cohort's worst-5% is > gap_pp worse than other's, else None."""
     mine, n = worst5_pct(cohort_rows)
     theirs, _ = worst5_pct(other_rows)
     if n < TAIL_MIN_CLOSES or mine is None or theirs is None:
         return None
-    if mine < theirs - TAIL_GAP_PP:
-        return "REVERT", (f"worst-5% mean {mine:+.2f}% vs other {theirs:+.2f}% "
-                          f"(gap > {TAIL_GAP_PP:.1f} pp after {n} realized closes)")
+    if mine < theirs - gap_pp:
+        return "REVERT", (f"worst-5% mean {mine:+.2f}% vs {other_label} {theirs:+.2f}% "
+                          f"(gap > {gap_pp:.1f} pp after {n} realized closes)")
     return None
 
 
@@ -204,6 +205,104 @@ def relaxed_report(profile_dir, gate, since=None, apply_realized=None):
             continue
         theirs = {id(r) for r in tag_cohorts(closes, lambda r, g=g: in_cohort(r, g), "y") if r["_cohort"] == "y"}
         lines.append(f"Overlap with relaxed_{g} ({TAG_KEYS[g]}): {len(ids & theirs)} of {len(ids)} {label} closes.")
+    return "\n".join(lines)
+
+
+# Pulse exit profile P1 (dlmm_exit_profile.py, PULSE_EXIT_PROFILE). The cohort is every
+# pulse close whose position opened on the p1 profile; the baseline is the LEGACY pulse
+# history: closes on the legacy profile (or opened before the profile existed) in the 30
+# days before the report. Pre-registered kill rule (2026-12-04), on realized SOL:
+#   REVERT  any p1 close < -0.03 SOL
+#   REVERT  >= 15 realized p1 closes, mean per close < 0 AND its pool-clustered CI upper < 0
+#   REVERT  >= 30 realized p1 closes, worst-5% worse than the legacy history's by > 1.5 pp
+#   WAIT    fewer than 15 realized p1 closes (unless a REVERT above already fired)
+#   KEEP    otherwise
+EXIT_PROFILE_TAIL_GAP_PP = 1.5
+EXIT_PROFILE_LEGACY_DAYS = 30
+EXIT_PROFILE_REVERT_HINT = ("set PULSE_EXIT_PROFILE=legacy in the daemon env file (it ships the "
+                            "profile on every pulse candidate) and the profile env file, then restart "
+                            "the daemon. Open p1 positions keep P1 exits until they close.")
+
+
+def _reason_class(reason):
+    """A close reason's rule name: the text before its first parenthesis or dash."""
+    text = (reason or "?").split("(")[0].split(" — ")[0].split(" - ")[0].strip()
+    return text or "?"
+
+
+def exit_profile_report(profile_dir, profile="p1", since=None, apply_realized=None, now=None):
+    """Kill-rule report for the P1 pulse exit profile, against 30 days of legacy pulse closes."""
+    import time
+    from dlmm_exit_profile import close_profile
+    if profile != "p1":
+        raise ValueError(f"unknown exit profile {profile!r}; the kill rule is defined for p1")
+    now = time.time() if now is None else now
+    memories = os.path.join(profile_dir, "memories")
+    realized_path = os.path.join(memories, "dlmm_realized.jsonl")
+    closes = [r for r in _rows(os.path.join(memories, "dlmm_closes.jsonl"))
+              if r.get("mode") == "pulse" and not r.get("dry_run")]
+    if apply_realized is not None:
+        apply_realized(closes, realized_path)
+    _deposits(closes, realized_path)
+    tag_cohorts(closes, lambda r: close_profile(r) == "p1", "p1")
+    cutoff = since_ts(since)
+    legacy_cutoff = now - EXIT_PROFILE_LEGACY_DAYS * 86400
+    p1 = [r for r in closes if r["_cohort"] == "p1" and (r.get("ts") or 0) >= cutoff]
+    legacy = [r for r in closes if r["_cohort"] != "p1" and legacy_cutoff <= (r.get("ts") or 0) <= now]
+    stats = {"p1": summarize(p1), "legacy_30d": summarize(legacy)}
+
+    def fmt(v, w=12, p=4):
+        return f"{v:+{w}.{p}f}" if v is not None else f"{'n/a':>{w}}"
+
+    def pct(v):
+        return f"{v:+.2f}%" if v is not None else "n/a"
+
+    def mean_pct(rows):
+        vals = [100.0 * r["pnl_sol"] / r["_deposit"] for r in rows
+                if r.get("pnl_basis") == "realized" and type(r.get("pnl_sol")) in (int, float)
+                and type(r.get("_deposit")) in (int, float) and r["_deposit"] > 0]
+        return (sum(vals) / len(vals), min(vals)) if vals else (None, None)
+
+    def per_day(rows, s):
+        ts = [r.get("ts") for r in rows if type(r.get("ts")) in (int, float)]
+        if s["realized_sol"] is None or len(ts) < 2:
+            return None
+        return s["realized_sol"] / max(1.0, (max(ts) - min(ts)) / 86400)
+
+    lines = [f"Pulse exit profile P1 (PULSE_EXIT_PROFILE) since {since or 'the start of the journal'} (UTC): "
+             f"{len(p1)} p1 closes; baseline = {len(legacy)} legacy pulse closes in the last "
+             f"{EXIT_PROFILE_LEGACY_DAYS} days."]
+    lines.append(f"{'cohort':<11} closes pools realized(n)  realized SOL   mean/close  pool-clustered 95% CI    "
+                 " mean %   worst %  worst-5%   SOL/day")
+    rows_by = {"p1": p1, "legacy_30d": legacy}
+    for cohort in ("p1", "legacy_30d"):
+        s, rows = stats[cohort], rows_by[cohort]
+        ci = f"[{s['ci'][0]:+.5f}, {s['ci'][1]:+.5f}]" if s["ci"] else "n/a (< 2 pools)"
+        m, worst = mean_pct(rows)
+        w5, _ = worst5_pct(rows)
+        lines.append(f"{cohort:<11} {s['closes']:>6} {s['pools']:>5} {s['realized_n']:>11} {fmt(s['realized_sol'])} "
+                     f"{fmt(s['mean_sol'], 12, 5)}  {ci:<24} {pct(m):>8} {pct(worst):>8} {pct(w5):>9} "
+                     f"{fmt(per_day(rows, s), 9, 4)}")
+    if stats["p1"]["mean_sol"] is not None and stats["legacy_30d"]["mean_sol"] is not None:
+        lines.append(f"Difference p1 - legacy_30d, mean per close: "
+                     f"{stats['p1']['mean_sol'] - stats['legacy_30d']['mean_sol']:+.5f} SOL.")
+    counts = {}
+    for r in p1:
+        key = _reason_class(r.get("reason"))
+        counts[key] = counts.get(key, 0) + 1
+    if counts:
+        lines.append("p1 exits: " + ", ".join(f"{k} {v}" for k, v in
+                                               sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))) + ".")
+    verdict, why = kill_verdict(stats["p1"])
+    tail = tail_verdict(p1, legacy, EXIT_PROFILE_TAIL_GAP_PP, "legacy_30d")
+    if tail and verdict != "REVERT":
+        verdict, why = tail
+    lines.append(f"Kill rule (p1): {verdict}: {why}.")
+    lines.append(f"Rule: revert on any p1 close < {KILL_SINGLE_LOSS_SOL} SOL; after >= {KILL_MIN_CLOSES} realized "
+                 "p1 closes when the mean per close < 0 and its pool-clustered CI upper bound < 0; after >= "
+                 f"{TAIL_MIN_CLOSES} realized p1 closes when its worst-5% is worse than legacy_30d's by > "
+                 f"{EXIT_PROFILE_TAIL_GAP_PP:.1f} pp of deposit. Unmeasured closes are counted, never read as 0.")
+    lines.append(f"If the verdict says to revert: {EXIT_PROFILE_REVERT_HINT}")
     return "\n".join(lines)
 
 
