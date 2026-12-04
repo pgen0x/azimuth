@@ -5,6 +5,18 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.33.0](https://github.com/pgen0x/azimuth/compare/v2.32.0...v2.33.0) (2026-12-04)
+
+
+### Features
+
+* **monitor:** add P1 pulse exit profile behind PULSE_EXIT_PROFILE with kill rule ([#367](https://github.com/pgen0x/azimuth/issues/367)) ([d0edf89](https://github.com/pgen0x/azimuth/commit/d0edf894943def5bf6ba869bc3d60d72e1197065))
+
+
+### Bug Fixes
+
+* **stats:** count pre-P1 pulse closes as legacy and show unreconciled p1 closes ([#369](https://github.com/pgen0x/azimuth/issues/369)) ([c73116e](https://github.com/pgen0x/azimuth/commit/c73116e8650d08cb0cf19148483308b87562554c))
+
 ## [2.32.0](https://github.com/pgen0x/azimuth/compare/v2.31.0...v2.32.0) (2026-12-04)
 
 
