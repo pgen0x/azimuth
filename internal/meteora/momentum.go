@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -49,6 +50,27 @@ const (
 )
 
 // ValidConvictionFloor reports whether v is a usable conviction floor: in [0, 100].
+// Pulse exit profile (PULSE_EXIT_PROFILE), applied by the monitor to the positions it
+// opens: "p1" (the default since 2026-12-04: TP +5%, trailing 1.2/0.6, OOR 5m, +-10 bins,
+// price-leg SL -4%) or "legacy" (the pre-P1 pulse exits). The daemon only ships it, as
+// pulse_exit_profile; dlmm_exit_profile.py holds the rules.
+const (
+	PulseExitProfileP1     = "p1"
+	PulseExitProfileLegacy = "legacy"
+)
+
+// ParsePulseExitProfile maps PULSE_EXIT_PROFILE text to a profile: trimmed and
+// lower-cased, unset or empty is p1, p1/legacy are themselves, anything else is legacy
+// (a typo restores the old exits rather than the new ones).
+func ParsePulseExitProfile(raw string) string {
+	switch v := strings.ToLower(strings.TrimSpace(raw)); v {
+	case "", PulseExitProfileP1:
+		return PulseExitProfileP1
+	default:
+		return PulseExitProfileLegacy
+	}
+}
+
 func ValidConvictionFloor(v float64) bool {
 	return v >= 0 && v <= 100 // NaN fails both comparisons
 }

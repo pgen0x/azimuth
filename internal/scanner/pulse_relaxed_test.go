@@ -17,8 +17,9 @@ import (
 	"github.com/pgen0x/azimuth/internal/webhook"
 )
 
-// forwardedRelaxed runs one pulse poll with cfg's relaxed-gate fields and returns the forwarded candidate.
-func forwardedRelaxed(t *testing.T, floor float64, pvp bool, h1 float64) map[string]any {
+// forwardedRelaxed runs one pulse poll with cfg's relaxed-gate fields (and, optionally, its
+// exit profile) and returns the forwarded candidate.
+func forwardedRelaxed(t *testing.T, floor float64, pvp bool, h1 float64, exitProfile ...string) map[string]any {
 	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("SOLANA_DELIVERY_PATH", filepath.Join(dir, "deliveries.jsonl"))
@@ -43,7 +44,8 @@ func forwardedRelaxed(t *testing.T, floor float64, pvp bool, h1 float64) map[str
 	})
 	s := &Scanner{cfg: config.Config{DiscoverURL: "https://discovery.test", WebhookURL: "https://webhook.test",
 		SeenTTL: time.Hour, PulseSeenTTL: 2 * time.Hour,
-		PulseConvictionFloor: floor, PulsePVPReject: pvp, PulseMaxH1DropPct: h1},
+		PulseConvictionFloor: floor, PulsePVPReject: pvp, PulseMaxH1DropPct: h1,
+		PulseExitProfile: strings.Join(exitProfile, "")},
 		seen: store.New("", "test", time.Hour), dep: deploy.New("", "", time.Minute),
 		fwd: webhook.New("https://webhook.test", "test"),
 		now: func() time.Time { return time.Unix(1_800_000_000, 0) }}
@@ -76,6 +78,22 @@ func TestPulseCandidateCarriesTheRelaxedGates(t *testing.T) {
 		if strings.Contains(string(plain), key) {
 			t.Fatalf("other modes must omit %s: %s", key, plain)
 		}
+	}
+}
+
+// The monitor applies the exit profile to the positions it opens, so every pulse candidate
+// carries one: the zero value ships the p1 default, and a typo ships legacy.
+func TestPulseCandidateCarriesTheExitProfile(t *testing.T) {
+	for _, tc := range []struct{ cfg, want string }{
+		{"", "p1"}, {"p1", "p1"}, {"legacy", "legacy"}, {" P1 ", "p1"}, {"p2", "legacy"},
+	} {
+		if got := forwardedRelaxed(t, 0, false, 0, tc.cfg)["pulse_exit_profile"]; got != tc.want {
+			t.Fatalf("PulseExitProfile=%q shipped %v, want %s", tc.cfg, got, tc.want)
+		}
+	}
+	plain, _ := json.Marshal(meteora.Candidate{})
+	if strings.Contains(string(plain), "pulse_exit_profile") {
+		t.Fatalf("other modes must omit pulse_exit_profile: %s", plain)
 	}
 }
 

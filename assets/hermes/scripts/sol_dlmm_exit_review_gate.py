@@ -23,6 +23,12 @@ holds outright (see the AI HOLD CHECK in dlmm_monitor.py), so a position in one
 of those states is not the review's business — the rules have already decided.
 The last two are also why no band front-runs a ~-1% position: deferring a speed
 rule turns it back into the -3% close it was written to pre-empt.
+
+A pulse position on the P1 exit profile (`exit_profile: "p1"`, dlmm_exit_profile.py)
+is never reviewed: its take-profit, trailing and stop-loss exits are non-deferrable
+like the emergency rules, its OOR exits cannot be held (a hold needs in-range
+liquidity), and it has no low-yield rule. A hold could only ever be refused or
+ignored, so waking a model for it is pure cost.
 """
 import json
 import os
@@ -52,6 +58,8 @@ def wants_review(p):
     not matter."""
     if p.get("hard_rule"):
         return None  # stop-loss / pumped-away: holds do not apply
+    if p.get("exit_profile") == "p1":
+        return None  # P1 exits are non-deferrable: no hold can matter
     if p.get("ai_hold_active"):
         return None  # already held; re-asking every 5m only re-spends tokens
     if p.get("triggered_rules"):

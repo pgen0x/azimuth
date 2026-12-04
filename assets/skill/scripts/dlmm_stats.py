@@ -276,13 +276,22 @@ def main():
                     help="Report pulse closes admitted by one relaxed gate (gate relax step 1: conviction "
                          "floor, PvP conflict, h1 momentum), with the kill-rule verdict, the tail test and "
                          "the overlap with the other two, and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq/--relaxed: only "
+    ap.add_argument("--exit-profile", choices=("p1",),
+                    help="Report pulse closes on the P1 exit profile (PULSE_EXIT_PROFILE) against the last "
+                         "30 days of legacy pulse closes, with the kill-rule verdict, and exit")
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq/--relaxed/"
+                                    "--exit-profile: only "
                                     "rows on or after this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
 
     if cli.fee_gate:
         from dlmm_fee_gate import fee_gate_report
         print(fee_gate_report(PROFILE_DIR, cli.since, apply_realized))
+        return
+
+    if cli.exit_profile:
+        from dlmm_cohort_report import exit_profile_report
+        print(exit_profile_report(PROFILE_DIR, cli.exit_profile, cli.since, apply_realized))
         return
 
     if cli.relaxed:

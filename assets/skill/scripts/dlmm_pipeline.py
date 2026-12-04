@@ -27,6 +27,7 @@ from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
 from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag, batch_fee_bar
 from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
 import dlmm_relaxed_gates as relaxed_gates
+import dlmm_exit_profile as exit_profile
 from dlmm_reentry_tag import reentry_tag
 
 CASH_POLICY = json.loads(Path(__file__).with_name('dlmm_cash_policy.json').read_text())
@@ -2793,6 +2794,12 @@ def main():
         # Bot-holder band of this entry, for the PULSE_MAX_BOT_HOLDERS_PCT kill
         # rule (dlmm_stats.py --bot-band). The monitor copies `signal` onto the close.
         entry_context["signal"]["audit"] = bot_audit_tag(winner)
+        # Exit profile this position will keep for life (PULSE_EXIT_PROFILE, the daemon's
+        # pulse_exit_profile wins). The monitor reads it from the position, never the env,
+        # so flipping the switch only changes NEW entries. dlmm_exit_profile.py.
+        entry_context["exit_profile"] = entry_context["signal"]["exit_profile"] = \
+            exit_profile.entry_profile(winner)
+        print(f"Exit profile: {entry_context['exit_profile']}")
     context_env = "DLMM_ENTRY_CONTEXT=" + shlex.quote(json.dumps(entry_context))
     deploy_cmd = f"{context_env} node {EXECUTOR_PATH} deploy {winner['pool']} {amount_x} {amount_y} {bins_below} {bins_above} {strategy_type} {slippage_bps}"
     print(f"Running deploy: {deploy_cmd}")

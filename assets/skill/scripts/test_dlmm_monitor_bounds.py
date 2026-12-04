@@ -708,7 +708,8 @@ class ShadowExitTests(unittest.TestCase):
             ns = dict(vars(monitor), pending_observers=[], meta=meta, pnl_pct=pnl, pnl_sol_actual=pnl / 1000, pos_addr=position,
                       pair="TOKEN-SOL", fee_per_tvl_24h=20.0, turnover_trailing_trigger_pct=1.2,
                       turnover_trailing_drop_pct=0.6, trailing_trigger_pct=3.0, trailing_drop_pct=1.5,
-                      is_dry_run_stored=False, run_command=commands.append, print=lambda *a, **k: None)
+                      is_dry_run_stored=False, run_command=commands.append, print=lambda *a, **k: None,
+                      p1_pos=False)
             exec(code, ns)
             trace.append((position, ns["close_reason"], json.dumps(meta, sort_keys=True), tuple(commands)))
             monitor.flush_tick_observers(ns['pending_observers'])
