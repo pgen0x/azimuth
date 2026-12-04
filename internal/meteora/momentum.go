@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"time"
 )
@@ -22,6 +23,16 @@ const DefaultPulseMaxH24DropPct = -50.0
 // ValidH24DropBar reports whether pct is a usable h24 bar: finite, in (-100, 0).
 func ValidH24DropBar(pct float64) bool {
 	return pct > -100 && pct < 0 // NaN fails both comparisons
+}
+
+// DefaultPulseLiqMinUSD is the pulse thin-liquidity bar (USD): the pipeline refuses a pulse
+// candidate whose KNOWN live liquidity is below it (PULSE_LIQ_MIN_USD; 0 disables, which restores
+// the half ticket). The daemon only ships it, as pulse_liq_min_usd.
+const DefaultPulseLiqMinUSD = 15000.0
+
+// ValidLiqMinUSD reports whether v is a usable thin-liquidity bar: finite and >= 0.
+func ValidLiqMinUSD(v float64) bool {
+	return v >= 0 && !math.IsInf(v, 1) // NaN fails the comparison
 }
 
 // dexPair is one venue the token trades on. The token endpoint returns every

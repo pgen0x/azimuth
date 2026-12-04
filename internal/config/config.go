@@ -68,6 +68,10 @@ type Config struct {
 	// malformed or outside (-100, 0) keeps -50. Shipped on each pulse candidate
 	// as pulse_h24_bar_pct; other modes keep the pipeline's -25.
 	PulseMaxH24DropPct float64
+	// PulseLiqMinUSD is pulse's thin-liquidity bar (USD), applied by the pipeline: a pulse
+	// candidate whose known live liquidity is below it is refused. Unset, malformed or negative
+	// keeps 15000; 0 disables. Shipped on each pulse candidate as pulse_liq_min_usd.
+	PulseLiqMinUSD float64
 	// PulseMaxTicketSOL is the per-entry ticket ceiling (SOL) from PULSE_MAX_TICKET_SOL. 0 means
 	// unset: a malformed, non-finite or <= 0 value is unset too, so the pipeline keeps its own
 	// ceiling. Shipped on every Solana candidate as max_ticket_sol: the pipeline may run under the
@@ -395,6 +399,14 @@ func getH24DropBar(key string) float64 {
 	return meteora.DefaultPulseMaxH24DropPct
 }
 
+// getLiqMinUSD parses pulse's thin-liquidity bar: unset, malformed or negative keeps 15000.
+func getLiqMinUSD(key string) float64 {
+	if v := getfloat(key, meteora.DefaultPulseLiqMinUSD); meteora.ValidLiqMinUSD(v) {
+		return v
+	}
+	return meteora.DefaultPulseLiqMinUSD
+}
+
 // getFeeActiveTVLBar parses pulse's fee bar: unset -> the 0.025 default; malformed or outside
 // (0, 1] -> the old 0.05 bar, so a typo never loosens the gate further.
 func getFeeActiveTVLBar(key string) float64 {
@@ -477,6 +489,7 @@ func loadConfig() Config {
 		PulseMaxBotHoldersPct: getBotHoldersBar("PULSE_MAX_BOT_HOLDERS_PCT"),
 		PulseMinFeeActiveTVL:  getFeeActiveTVLBar("PULSE_MIN_FEE_ACTIVE_TVL"),
 		PulseMaxH24DropPct:    getH24DropBar("PULSE_MAX_ENTRY_H24_DROP_PCT"),
+		PulseLiqMinUSD:        getLiqMinUSD("PULSE_LIQ_MIN_USD"),
 		PulseMaxTicketSOL:     getMaxTicketSOL("PULSE_MAX_TICKET_SOL"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),

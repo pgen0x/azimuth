@@ -12,9 +12,11 @@ pulse close, and judges the cohort:
   WAIT    fewer than 15 realized closes
   KEEP    otherwise
 
-Used by `dlmm_stats.py --two-neg` (dlmm_two_neg_report.py), `--h24` and
-`--reentry`. Unmeasured closes are counted, never read as 0.
+Used by `dlmm_stats.py --two-neg` (dlmm_two_neg_report.py), `--h24`,
+`--reentry` and `--liq-up`. Unmeasured closes are counted, never read as 0.
+`--thin-liq` judges a refusal instead (no closes): see thin_liq_report.
 """
+import json
 import os
 
 from dlmm_bot_band import _rows, since_ts, summarize
@@ -115,3 +117,171 @@ def liq_up_report(profile_dir, since=None, apply_realized=None):
                          "Pulse deep-pool upsize (PULSE_LIQ_UP_USD, x1.4)",
                          "set PULSE_LIQ_UP_USD=0 in the profile env file (and the daemon env file "
                          "when it runs the pipeline as DEPLOY_CMD).")
+
+
+# Pulse thin-liquidity refusal (PULSE_LIQ_MIN_USD). Unlike the cohorts above this
+# one has no closes: the gate REFUSES entries, so the evidence is what a pulse entry
+# into each refused pool would have returned. Each refusal journals a candidate-watch
+# row (source thin_liquidity_shadow); the price-path sampler then records the pool's
+# native active bin, and dlmm_lp_counterfactual.py turns that path into the pulse LP
+# counterfactual (44-bin sol_bidask, pulse exits, fees per in-range minute).
+# Pre-registered kill rule (2026-12-02):
+#   REVERT  >= 30 refused candidates with a modelled outcome, modelled mean net >= +0.10%
+#           AND its pool-clustered CI lower bound > 0 (the refused pools would have paid)
+#   REVERT  pulse deploys < 60% of the trailing-7d daily rate for 3 straight UTC days
+#   WAIT    fewer than 30 modelled candidates
+#   KEEP    otherwise
+THIN_SOURCE = "thin_liquidity_shadow"
+THIN_MIN_MODELLED = 30
+THIN_REVERT_MEAN_PCT = 0.10
+THIN_DEDUP_S = 1800           # one refused candidate per pool per 30 min
+STARVE_RATIO = 0.60
+STARVE_DAYS = 3
+DAY = 86400
+
+
+def thin_refusals(rows, cutoff=0):
+    """Thin-liquidity watch rows, one per pool per THIN_DEDUP_S, oldest first."""
+    from dlmm_bot_band import _finite
+    out, last = [], {}
+    keep = [r for r in rows if r.get("source") == THIN_SOURCE and r.get("mode") == "pulse"
+            and isinstance(r.get("pool"), str) and isinstance(r.get("candidate"), dict)
+            and _finite(r.get("ts")) and r["ts"] >= cutoff]
+    for r in sorted(keep, key=lambda r: r["ts"]):
+        if r["ts"] - last.get(r["pool"], -THIN_DEDUP_S) < THIN_DEDUP_S:
+            continue
+        last[r["pool"]] = r["ts"]
+        out.append(r)
+    return out
+
+
+def modelled_outcome(refusal, paths, fee_rates=None):
+    """The pulse LP counterfactual for one refusal: {net_pct, price_pct, reason, fee_rate}, or
+    None when the sampled path cannot say. `paths` maps pool -> path_from_rows(...)."""
+    from dlmm_lp_counterfactual import simulate, net_pct, FEE_PCT_PER_MIN
+    cand = refusal.get("candidate") or {}
+    result = simulate(paths.get(refusal["pool"], []), refusal["ts"], sol_is_x=cand.get("sol_is_x") is True)
+    if result is None:
+        return None
+    rate = (fee_rates or {}).get(refusal["pool"], FEE_PCT_PER_MIN)
+    return dict(result, net_pct=net_pct(result, rate), fee_rate=rate)
+
+
+def pulse_deploys_by_day(entries):
+    """Live pulse entries (not re-centers) per UTC day index."""
+    from dlmm_bot_band import _finite
+    days = {}
+    for e in entries:
+        if (e.get("mode") == "pulse" and not e.get("dry_run") and not e.get("recenter_of")
+                and _finite(e.get("deployed_at"))):
+            d = int(e["deployed_at"] // DAY)
+            days[d] = days.get(d, 0) + 1
+    return days
+
+
+def starvation(days, first_day, last_day):
+    """Flagged UTC days in [first_day, last_day] and the longest straight run.
+    A day is flagged when its pulse deploys are < 60% of the mean of the 7 days
+    before it (a zero baseline flags nothing)."""
+    flagged, run, longest = [], 0, 0
+    for d in range(first_day, last_day + 1):
+        base = sum(days.get(d - k, 0) for k in range(1, 8)) / 7
+        hit = base > 0 and days.get(d, 0) < STARVE_RATIO * base
+        if hit:
+            flagged.append(d)
+        run = run + 1 if hit else 0
+        longest = max(longest, run)
+    return flagged, longest
+
+
+def _entries(memories):
+    folder = os.path.join(memories, "dlmm_entries")
+    out = []
+    try:
+        names = [n for n in os.listdir(folder) if n.endswith(".json")]
+    except OSError:
+        return out
+    for name in names:
+        try:
+            with open(os.path.join(folder, name), encoding="utf-8") as f:
+                row = json.load(f)
+        except (OSError, ValueError):
+            continue
+        if isinstance(row, dict):
+            out.append(row)
+    return out
+
+
+def thin_liq_verdict(n, mean, ci, starve_run):
+    if starve_run >= STARVE_DAYS:
+        return "REVERT", (f"pulse deploys were below {STARVE_RATIO:.0%} of the trailing-7d rate for "
+                          f"{starve_run} straight days (starvation)")
+    if n < THIN_MIN_MODELLED:
+        return "WAIT", f"{n} refused candidates with a modelled path, rule needs {THIN_MIN_MODELLED}"
+    if mean >= THIN_REVERT_MEAN_PCT and ci and ci[0] > 0:
+        return "REVERT", (f"refused pools' modelled LP mean {mean:+.3f}% >= +{THIN_REVERT_MEAN_PCT:.2f}% and "
+                          f"CI lower bound {ci[0]:+.3f}% > 0")
+    return "KEEP", "no revert condition met"
+
+
+def thin_liq_report(profile_dir, since=None, now=None):
+    import statistics
+    import time
+    from dlmm_bot_band import _rows, cluster_ci
+    memories = os.path.join(profile_dir, "memories")
+    now = time.time() if now is None else now
+    cutoff = since_ts(since)
+    from dlmm_lp_counterfactual import path_from_rows, pool_fee_rates
+    refusals = thin_refusals(_rows(os.path.join(memories, "dlmm_candidate_watch.jsonl")), cutoff)
+    wanted = {(r["pool"], r["candidate"].get("base_mint")) for r in refusals}
+    rows = [r for r in _rows(os.path.join(memories, "dlmm_candidate_price_paths.jsonl"))
+            if (r.get("pool"), r.get("base_mint")) in wanted]
+    paths = {pool: path_from_rows(rows, pool, mint) for pool, mint in wanted}
+    fee_rates = pool_fee_rates(_rows(os.path.join(memories, "dlmm_closes.jsonl")),
+                               _rows(os.path.join(memories, "dlmm_realized.jsonl")))
+    modelled = []
+    for r in refusals:
+        m = modelled_outcome(r, paths, fee_rates)
+        if m is not None:
+            modelled.append(dict(m, pool=r["pool"]))
+    vals = [m["net_pct"] for m in modelled]
+    mean = statistics.fmean(vals) if vals else None
+    ci = cluster_ci(modelled, key="net_pct") if modelled else None
+    reasons = {}
+    for m in modelled:
+        reasons[m["reason"]] = reasons.get(m["reason"], 0) + 1
+    days = pulse_deploys_by_day(_entries(memories))
+    last_day = int(now // DAY) - 1                    # the latest complete UTC day
+    first_day = int(cutoff // DAY) if cutoff else (min(days) if days else last_day + 1)
+    flagged, longest = starvation(days, first_day, last_day)
+    run_now = 0
+    for d in range(last_day, first_day - 1, -1):
+        if d not in flagged:
+            break
+        run_now += 1
+    verdict, why = thin_liq_verdict(len(vals), mean, ci, longest)
+    fmt = lambda v: f"{v:+.3f}%" if v is not None else "n/a"
+    lines = [f"Pulse thin-liquidity refusal (PULSE_LIQ_MIN_USD) since {since or 'the start of the journal'} (UTC).",
+             f"Refused candidates (one per pool per 30 min): {len(refusals)} across "
+             f"{len({r['pool'] for r in refusals})} pools; with a modelled path: {len(vals)} "
+             f"({len(refusals) - len(vals)} unmeasured, never read as 0).",
+             f"Modelled pulse LP net after refusal: mean {fmt(mean)}, pool-clustered 95% CI "
+             + (f"[{ci[0]:+.3f}%, {ci[1]:+.3f}%]" if ci else "n/a (< 2 pools)")
+             + (f", price leg {statistics.fmean(m['price_pct'] for m in modelled):+.3f}%, "
+                f"median {statistics.median(vals):+.3f}%, worst {min(vals):+.3f}%, best {max(vals):+.3f}%; "
+                f"exits " + ", ".join(f"{k} {v}" for k, v in sorted(reasons.items())) + "; "
+                f"{sum(1 for m in modelled if m['pool'] in fee_rates)} at the pool's own fee rate" if vals else ""),
+             f"Pulse deploys, last {STARVE_DAYS} complete UTC days: "
+             + ", ".join(str(days.get(d, 0)) for d in range(last_day - STARVE_DAYS + 1, last_day + 1))
+             + f"; days below {STARVE_RATIO:.0%} of the trailing-7d rate: {len(flagged)} "
+               f"(longest straight run {longest}, current run {run_now}).",
+             f"Kill rule (thin_liquidity): {verdict}: {why}.",
+             f"Rule: revert after >= {THIN_MIN_MODELLED} refused candidates with a modelled outcome when the "
+             f"modelled LP mean >= +{THIN_REVERT_MEAN_PCT:.2f}% and its pool-clustered CI lower bound > 0, or when "
+             f"pulse deploys stay below {STARVE_RATIO:.0%} of the trailing-7d rate for {STARVE_DAYS} straight days.",
+             "Modelled = the pulse LP counterfactual (dlmm_lp_counterfactual.py): a 44-bin sol_bidask entry "
+             "at the refusal, linear bid-ask weights, exits pump > upper+10 at 0 / SL -8% / OOR-down 5 min / "
+             "30 min cap, fees 0.028% per in-range minute or the pool's own pulse fee rate (>= 60 held min).",
+             "If the verdict says to revert: set PULSE_LIQ_MIN_USD=0 in the daemon env file (it ships the bar "
+             "on every pulse candidate) and the profile env file, then restart the daemon."]
+    return "\n".join(lines)

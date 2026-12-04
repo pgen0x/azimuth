@@ -20,6 +20,7 @@ Usage:
   python3 dlmm_stats.py --fee-gate [--since YYYY-MM-DD]
   python3 dlmm_stats.py --reentry [--since YYYY-MM-DD]
   python3 dlmm_stats.py --liq-up [--since YYYY-MM-DD]
+  python3 dlmm_stats.py --thin-liq [--since YYYY-MM-DD]
 """
 import argparse
 import json
@@ -268,13 +269,21 @@ def main():
     ap.add_argument("--liq-up", action="store_true",
                     help="Report pulse closes whose ticket was upsized on a deep pool (PULSE_LIQ_UP_USD), "
                          "with the kill-rule verdict, and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up: only closes "
-                                    "on or after this UTC date (YYYY-MM-DD)")
+    ap.add_argument("--thin-liq", action="store_true",
+                    help="Report pulse candidates refused for thin live liquidity (PULSE_LIQ_MIN_USD): their "
+                         "modelled price paths, the starvation check and the kill-rule verdict, and exit")
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq: only "
+                                    "rows on or after this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
 
     if cli.fee_gate:
         from dlmm_fee_gate import fee_gate_report
         print(fee_gate_report(PROFILE_DIR, cli.since, apply_realized))
+        return
+
+    if cli.thin_liq:
+        from dlmm_cohort_report import thin_liq_report
+        print(thin_liq_report(PROFILE_DIR, cli.since))
         return
 
     if cli.liq_up:

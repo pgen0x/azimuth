@@ -453,11 +453,12 @@ class RejectIdentityTests(unittest.TestCase):
                         gate = prev.value.args[2].value
                         self.assertRegex(gate, watch.REJECT_GATE)
                         gates.add(gate)
-        # Floors keep the AST walk honest: master's pipeline has 29 skip sites over
-        # 28 distinct gates (bin_array_rent appears on both sizing paths).
-        self.assertGreaterEqual(skips, 29)
+        # Floors keep the AST walk honest: master's pipeline has 30 skip sites over
+        # 29 distinct gates (bin_array_rent appears on both sizing paths).
+        self.assertGreaterEqual(skips, 30)
         self.assertEqual(followed, skips)
-        self.assertGreaterEqual(len(gates), 28)
+        self.assertGreaterEqual(len(gates), 29)
+        self.assertIn('thin_liquidity', gates)
 
     def test_reject_outcome_keeps_pool_identity(self):
         row = dict(id='a', ts=100, mode='pulse', gate='cooldown', pool=POOL, snapshot={'pool_price': 1},
