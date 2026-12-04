@@ -139,10 +139,14 @@ def is_p1_reason(reason):
 
 
 def close_profile(rec):
-    """The exit profile a close row was opened under (top-level field, else signal)."""
+    """The exit profile a close row was opened under (top-level field, else signal).
+    A pulse row without one (every close journaled before P1) is legacy, as the monitor
+    treats its position; a non-pulse row has no profile (None)."""
     if not isinstance(rec, dict):
         return None
     value = rec.get("exit_profile")
     if value is None and isinstance(rec.get("signal"), dict):
         value = rec["signal"].get("exit_profile")
-    return value
+    if value in PROFILES:
+        return value
+    return LEGACY if rec.get("mode") == "pulse" else None
