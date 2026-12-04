@@ -72,6 +72,14 @@ type Config struct {
 	// candidate whose known live liquidity is below it is refused. Unset, malformed or negative
 	// keeps 15000; 0 disables. Shipped on each pulse candidate as pulse_liq_min_usd.
 	PulseLiqMinUSD float64
+	// Gate relax step 1, all applied by the pipeline and shipped on each pulse candidate.
+	// PulseConvictionFloor (PULSE_CONVICTION_FLOOR): unset keeps 0; malformed or outside
+	// [0, 100] keeps the old 30. PulsePVPReject (PULSE_PVP_REJECT, default false): whether a
+	// PvP symbol conflict still rejects. PulseMaxH1DropPct (PULSE_MAX_ENTRY_H1_DROP): 0 is
+	// off (unset, empty, "off" or "0"); a value in (-100, 0) is the bar; anything else -15.
+	PulseConvictionFloor float64
+	PulsePVPReject       bool
+	PulseMaxH1DropPct    float64
 	// PulseMaxTicketSOL is the per-entry ticket ceiling (SOL) from PULSE_MAX_TICKET_SOL. 0 means
 	// unset: a malformed, non-finite or <= 0 value is unset too, so the pipeline keeps its own
 	// ceiling. Shipped on every Solana candidate as max_ticket_sol: the pipeline may run under the
@@ -407,6 +415,35 @@ func getLiqMinUSD(key string) float64 {
 	return meteora.DefaultPulseLiqMinUSD
 }
 
+// getConvictionFloor parses pulse's conviction floor: unset keeps 0; malformed or outside
+// [0, 100] keeps the old 30.
+func getConvictionFloor(key string) float64 {
+	if os.Getenv(key) == "" {
+		return meteora.DefaultPulseConvictionFloor
+	}
+	if v := getfloat(key, math.NaN()); meteora.ValidConvictionFloor(v) {
+		return v
+	}
+	return meteora.OldPulseConvictionFloor
+}
+
+// getH1DropBar parses pulse's h1 momentum bar: 0 (off) for unset, empty, "off" or 0; a
+// value in (-100, 0) is the bar; anything else keeps the old -15.
+func getH1DropBar(key string) float64 {
+	raw := os.Getenv(key)
+	if raw == "" || raw == "off" {
+		return 0
+	}
+	v := getfloat(key, math.NaN())
+	if v == 0 {
+		return 0
+	}
+	if meteora.ValidH24DropBar(v) { // same (-100, 0) range
+		return v
+	}
+	return meteora.OldPulseMaxH1DropPct
+}
+
 // getFeeActiveTVLBar parses pulse's fee bar: unset -> the 0.025 default; malformed or outside
 // (0, 1] -> the old 0.05 bar, so a typo never loosens the gate further.
 func getFeeActiveTVLBar(key string) float64 {
@@ -490,6 +527,9 @@ func loadConfig() Config {
 		PulseMinFeeActiveTVL:  getFeeActiveTVLBar("PULSE_MIN_FEE_ACTIVE_TVL"),
 		PulseMaxH24DropPct:    getH24DropBar("PULSE_MAX_ENTRY_H24_DROP_PCT"),
 		PulseLiqMinUSD:        getLiqMinUSD("PULSE_LIQ_MIN_USD"),
+		PulseConvictionFloor:  getConvictionFloor("PULSE_CONVICTION_FLOOR"),
+		PulsePVPReject:        getbool("PULSE_PVP_REJECT", false),
+		PulseMaxH1DropPct:     getH1DropBar("PULSE_MAX_ENTRY_H1_DROP"),
 		PulseMaxTicketSOL:     getMaxTicketSOL("PULSE_MAX_TICKET_SOL"),
 		ReentryShadowPath:     getenv("REENTRY_SHADOW_PATH", ""),
 		SmartInflowShadowPath: getenv("SMART_INFLOW_SHADOW_PATH", ""),

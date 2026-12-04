@@ -272,13 +272,22 @@ def main():
     ap.add_argument("--thin-liq", action="store_true",
                     help="Report pulse candidates refused for thin live liquidity (PULSE_LIQ_MIN_USD): their "
                          "modelled price paths, the starvation check and the kill-rule verdict, and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq: only "
+    ap.add_argument("--relaxed", choices=("conviction", "pvp", "h1"),
+                    help="Report pulse closes admitted by one relaxed gate (gate relax step 1: conviction "
+                         "floor, PvP conflict, h1 momentum), with the kill-rule verdict, the tail test and "
+                         "the overlap with the other two, and exit")
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq/--relaxed: only "
                                     "rows on or after this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
 
     if cli.fee_gate:
         from dlmm_fee_gate import fee_gate_report
         print(fee_gate_report(PROFILE_DIR, cli.since, apply_realized))
+        return
+
+    if cli.relaxed:
+        from dlmm_cohort_report import relaxed_report
+        print(relaxed_report(PROFILE_DIR, cli.relaxed, cli.since, apply_realized))
         return
 
     if cli.thin_liq:

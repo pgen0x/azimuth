@@ -324,6 +324,8 @@ func (s *Scanner) Run(ctx context.Context) {
 			s.cfg.PulseMaxH24DropPct)
 		log.Printf("scanner: pulse thin-liquidity bar (liq_min_usd=%g, applied by the pipeline; 0 disables)",
 			s.cfg.PulseLiqMinUSD)
+		log.Printf("scanner: pulse relaxed gates (conviction_floor=%g, pvp_reject=%v, h1_drop_max=%s, applied by the pipeline)",
+			s.cfg.PulseConvictionFloor, s.cfg.PulsePVPReject, h1BarLabel(s.cfg.PulseMaxH1DropPct))
 	}
 	if s.cfg.EnableRobinhood || s.cfg.EnableRobinhoodMature || s.cfg.EnableRobinhoodLadder ||
 		s.cfg.EnableRobinhoodStockLadder || s.cfg.EnableRobinhoodPulseLadder ||
@@ -1146,6 +1148,16 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 			liqMin := s.cfg.PulseLiqMinUSD
 			cand.PulseLiqMinUSD = &liqMin
 		}
+		if mp.Mode == "pulse" {
+			floor, pvpReject, h1 := s.cfg.PulseConvictionFloor, s.cfg.PulsePVPReject, s.cfg.PulseMaxH1DropPct
+			if !meteora.ValidConvictionFloor(floor) {
+				floor = meteora.OldPulseConvictionFloor
+			}
+			if h1 != 0 && !meteora.ValidH24DropBar(h1) {
+				h1 = meteora.OldPulseMaxH1DropPct
+			}
+			cand.PulseConvictionFloor, cand.PulsePVPReject, cand.PulseH1BarPct = &floor, &pvpReject, &h1
+		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct
 			cand.PulseH24BarPct = &h24
@@ -1299,4 +1311,12 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 		line += " rejects[" + rejectSummary(rejects) + "]"
 	}
 	log.Print(line)
+}
+
+// h1BarLabel renders the pulse h1 bar for the startup line: 0 is off.
+func h1BarLabel(bar float64) string {
+	if bar == 0 {
+		return "off"
+	}
+	return fmt.Sprintf("%g%%", bar)
 }

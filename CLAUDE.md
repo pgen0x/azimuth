@@ -267,6 +267,20 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
     close on the same mint, and whether it was a loss); `--reentry` reports
     re-entries <= 6h after a loss close, the evidence for any longer
     post-loss cooldown.
+    Gate relax step 1 (2026-12-04, `dlmm_relaxed_gates.py`) loosens three more
+    PIPELINE gates for pulse only: the conviction floor (`PULSE_CONVICTION_FLOOR`,
+    default 0, was 30; ranking and the risk-scaled ticket, still anchored at 30,
+    are unchanged), the PvP symbol conflict (`PULSE_PVP_REJECT`, default false:
+    journaled, not refused) and the h1 momentum bar (`PULSE_MAX_ENTRY_H1_DROP`,
+    default off, was -15). The daemon ships all three on each pulse candidate
+    (`pulse_conviction_floor`, `pulse_pvp_reject`, `pulse_h1_bar_pct` with 0 =
+    off) and logs `scanner: pulse relaxed gates`; a malformed value means the old
+    bar. Admitted entries the old rule would have refused carry `signal.relaxed`
+    (`conviction_below_old_floor` / `pvp` / `h1`); `dlmm_stats.py --relaxed
+    conviction|pvp|h1` judges each cohort (shared rule plus a tail test: after
+    >= 30 closes revert when its worst-5% is > 1 pp worse than other's) and
+    prints the overlaps. `momentum_m5_dump` (step 2) and `downtrend_h6` are
+    unchanged.
   - `pvp.go` — best-effort same-symbol rival detection (fail-open, advisory):
     flags candidates whose ticker is contested by an established token with
     its own live DLMM pool (`is_pvp` + rival stats); never rejects.

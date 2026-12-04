@@ -35,6 +35,24 @@ func ValidLiqMinUSD(v float64) bool {
 	return v >= 0 && !math.IsInf(v, 1) // NaN fails the comparison
 }
 
+// Pulse gate relaxation, step 1 (2026-12-04). The pipeline applies all three; the daemon
+// only ships them on each pulse candidate so an agent-run pipeline uses this process's
+// values. Each relaxed cohort has a kill rule: dlmm_stats.py --relaxed <gate>.
+const (
+	// DefaultPulseConvictionFloor is the pulse conviction floor (PULSE_CONVICTION_FLOOR,
+	// was 30). A malformed value or one outside [0, 100] keeps OldPulseConvictionFloor.
+	DefaultPulseConvictionFloor = 0.0
+	OldPulseConvictionFloor     = 30.0
+	// OldPulseMaxH1DropPct is the h1 bar PULSE_MAX_ENTRY_H1_DROP falls back to when it is
+	// malformed. Unset, empty, "off" or 0 turns the gate off (the default), shipped as 0.
+	OldPulseMaxH1DropPct = -15.0
+)
+
+// ValidConvictionFloor reports whether v is a usable conviction floor: in [0, 100].
+func ValidConvictionFloor(v float64) bool {
+	return v >= 0 && v <= 100 // NaN fails both comparisons
+}
+
 // dexPair is one venue the token trades on. The token endpoint returns every
 // one of them, which is why picking the right entry matters — see momentumFrom.
 type dexPair struct {
