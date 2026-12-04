@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.31.0](https://github.com/pgen0x/azimuth/compare/v2.30.1...v2.31.0) (2026-12-04)
+
+
+### Features
+
+* **pipeline:** refuse pulse entries on known thin live liquidity with a kill rule ([#363](https://github.com/pgen0x/azimuth/issues/363)) ([ac50d0d](https://github.com/pgen0x/azimuth/commit/ac50d0dd8d9351aa4f61897a8438ff8d80ea0802))
+
 ## [2.30.1](https://github.com/pgen0x/azimuth/compare/v2.30.0...v2.30.1) (2026-12-02)
 
 
