@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.33.1](https://github.com/pgen0x/azimuth/compare/v2.33.0...v2.33.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **ai-turns:** label gate rejects with the canonical gate id, no values in the slug ([#370](https://github.com/pgen0x/azimuth/issues/370)) ([648bdbf](https://github.com/pgen0x/azimuth/commit/648bdbfb2b4fe76ce5bcaa72420c748ba5d0a2e0))
+
 ## [2.33.0](https://github.com/pgen0x/azimuth/compare/v2.32.0...v2.33.0) (2026-12-04)
 
 
