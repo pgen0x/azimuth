@@ -128,3 +128,11 @@ jobs:
           python3 assets/skill/scripts/test_dlmm_signal_record.py
           python3 assets/skill/scripts/test_dlmm_retention.py
           python3 assets/hermes/plugins/dlmm-report-guard/test_guard.py
+
+      # Every test_*.py, not only the ones listed above: a file missing from the hand-kept
+      # list silently never ran (six did, two of them red for days). Discovery makes a new
+      # test file run without anyone remembering to add it.
+      - name: Python unit tests (discover, all files)
+        run: |
+          (cd assets/skill/scripts && python3 -m unittest discover -p 'test_*.py')
+          (cd assets/hermes/scripts && python3 -m unittest discover -p 'test_*.py')

@@ -16,6 +16,11 @@ import dlmm_pipeline as pipeline
 POOL = 'SynthPoo1' + 'P' * 34
 MINT = 'SynthMint' + 'M' * 34
 FLOOR = 7000.0
+# Above both the exit floor and pulse's thin-liquidity refusal (PULSE_LIQ_MIN_USD, $15k
+# default since #363): the depth at which a pulse candidate passes the live liquidity checks.
+DEEP = 20000.0
+# Between the two bars: clears the exit floor but is refused as thin_liquidity (#363).
+THIN = 9000.0
 
 
 def candidate(**extra):
@@ -111,17 +116,26 @@ class ExitLiquidityJournalTests(unittest.TestCase):
                 self.assertEqual(row['dexscreener_liquidity_usd'], 1000.0)
 
     def test_single_signal_other_live_reasons_unchanged(self):
-        code, out = self.run_single_signal_abort(candidate(), 9000.0, other_reason='dumping -9.00% in last 5m')
+        code, out = self.run_single_signal_abort(candidate(), DEEP, other_reason='dumping -9.00% in last 5m')
         self.assertEqual(code, 0)
         self.assertIn('live gate rejected: dumping', out)
         self.assertEqual(self.rows(), [])
-        self.assertEqual(self.run_single_signal_abort(candidate(), 9000.0)[0], None)
+        self.assertEqual(self.run_single_signal_abort(candidate(), DEEP)[0], None)
         self.assertEqual(self.rows(), [])
+
+    def test_above_the_exit_floor_but_thin_is_labelled_thin_liquidity_not_the_floor(self):
+        # The exit-floor label must not swallow #363's refusal, and vice versa.
+        code, out = self.run_single_signal_abort(candidate(), THIN)
+        self.assertEqual(code, 0)
+        self.assertIn('thin liquidity', out)
+        self.assertEqual([r['gate'] for r in self.rows()], ['thin_liquidity'])
+        self.assertIsNone(self.run_batch_pick(candidate(), THIN))
+        self.assertEqual([r['gate'] for r in self.rows()], ['thin_liquidity', 'thin_liquidity'])
 
     def test_batch_pick_labels_floor_and_keeps_generic_live_gate(self):
         self.assertIsNone(self.run_batch_pick(candidate(), 1000.0))
-        self.assertIsNone(self.run_batch_pick(candidate(), 9000.0, other_reason='dumping'))
-        self.assertIsNotNone(self.run_batch_pick(candidate(), 9000.0))
+        self.assertIsNone(self.run_batch_pick(candidate(), DEEP, other_reason='dumping'))
+        self.assertIsNotNone(self.run_batch_pick(candidate(), DEEP))
         rows = self.rows()
         self.assertEqual([r['gate'] for r in rows], ['exit_liquidity_floor', 'live_gate'])
         self.assertEqual(rows[0]['liq_ratio'], 0.25)
