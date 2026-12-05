@@ -44,6 +44,28 @@ class Classify(unittest.TestCase):
         for not_wallet in ("abort:parse", "executor:deploy_failed", "gate:x", "deployed"):
             self.assertFalse(t.is_wallet_fault(not_wallet))
 
+    def test_canonical_gate_ids_label_gate_rejects(self):
+        self.assertEqual(t.classify_outcome("Skipping X-SOL - 5m dump", 0, ["momentum_m5_dump"]),
+                         "gate:momentum_m5_dump")
+        self.assertEqual(t.classify_outcome("x", 0, ["pvp", "downtrend_h6"]), "gate:downtrend_h6")  # last wins
+        self.assertEqual(t.classify_outcome("REJECT: close 0.00085105 rsi 55.7 st bearish", 0, ["entry_timing"]),
+                         "gate:entry_timing")
+        # Deploys, aborts, wallet and executor outcomes still win over a recorded reject.
+        self.assertEqual(t.classify_outcome("🚀 DEPLOYED X", 0, ["pvp"]), "deployed")
+        self.assertEqual(t.classify_outcome("Aborting: --from-pool is not a Solana pool address: 'x'", 1,
+                                            ["pvp"]), "abort:parse")
+        self.assertEqual(t.classify_outcome("[SKIP] Wallet 0.1 SOL", 0, ["pvp"]), "wallet:floor")
+        self.assertEqual(t.classify_outcome("Traceback", 2, ["pvp"]), "executor:exit_2")
+        self.assertEqual(t.classify_outcome("nothing", 0, []), "gate:unknown")
+
+    def test_fallback_slug_carries_no_numbers(self):
+        for text in ("REJECT: close 0.00085105 rsi 55.7 st bearish",
+                     "REJECTED — close 1,234.5 rsi 12 st bearish (-3.5%)",
+                     "[SKIP] close 8.693e-02 rsi 34.7 st bearish"):
+            out = t.classify_outcome(text, 0)
+            self.assertEqual(out, "gate:close_rsi_st_bearish", text)
+            self.assertFalse(any(ch.isdigit() for ch in out), out)
+
 
 class Verdict(unittest.TestCase):
     def setUp(self):
@@ -140,6 +162,32 @@ class Recording(unittest.TestCase):
             sys.exit(1)
         code, rows = self.run_main(aborts, ["p", "--from-pool", "P", "--mode=pulse"], env)
         self.assertEqual((code, rows[0]["outcome"]), (1, "abort:not_delivered"))   # the exit code is kept
+
+    def test_the_pipeline_reject_gate_labels_the_turn_and_does_not_leak(self):
+        import dlmm_candidate_watch as cw
+        env = {"DLMM_REPORT_SESSION": "sess-2"}
+        argv = ["p", "--from-pool", "P", "--mode", "pulse"]
+
+        def rejects():
+            cw.record_pipeline_reject("/nonexistent", "pulse", "downtrend_h6", "P", None, None, "X-SOL")
+            print("Skipping X-SOL - h6 downtrend -14.2% (bar -12%)")
+            print("❌ No candidates survived the gates.")
+        with patch.dict("os.environ", {"DLMM_REJECT_IDENTITY": ""}):   # identity off: still labelled, no I/O
+            self.assertEqual(self.run_main(rejects, argv, env)[1][0]["outcome"], "gate:downtrend_h6")
+            # The next turn starts clean: a run with no reject is not labelled by the previous one.
+            self.assertEqual(self.run_main(lambda: print("nothing"), argv, env)[1][0]["outcome"], "gate:unknown")
+
+    def test_canonical_gate_turns_stay_non_faults(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = Path(tmp)
+            with open(mem / t.TURNS_FILE, "w") as f:
+                for i, gate in enumerate(["momentum_m5_dump", "downtrend_h6", "pool_cash_upper_bound",
+                                          "thin_liquidity", "live_gate", "entry_timing"] * 2):
+                    f.write(json.dumps({"ts": T0 - 600, "session_id": f"s{i}", "mode": "pulse",
+                                        "entry": "from_pool", "outcome": "gate:" + gate,
+                                        "duration_s": 3.0}) + "\n")
+            v = t.verdict(str(mem), T0)
+        self.assertEqual((v["state"], v["ai_faults"], v["wallet_faults"], v["turns"]), ("healthy", 0, 0, 12))
 
     def test_other_runs_write_nothing(self):
         for argv, env in ((["p", "--from-pool", "P"], {}), (["p", "--from-batch", "[]"], {"DLMM_REPORT_SESSION": "s"})):

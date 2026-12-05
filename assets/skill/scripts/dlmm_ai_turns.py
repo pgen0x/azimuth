@@ -13,6 +13,11 @@ carries DLMM_REPORT_SESSION (the report guard injects it into every agent pipeli
 
 outcome is "deployed", "gate:<reason>", "executor:<code>", "wallet:<reason>" or
 "abort:<parse|missing_field|not_delivered>", read from the run's own stdout and exit code.
+A gate reject is labelled with the canonical gate id the pipeline passed to
+record_pipeline_reject (the same id dlmm_reject_brackets.jsonl carries, e.g.
+"gate:momentum_m5_dump", "gate:entry_timing" for the indicator gate); the last one wins.
+Without one, the reject text is slugged with every number removed, so no price or
+indicator value lands in an outcome. Gate outcomes are never faults.
 
 Verdict: the turns of the last 6h (one per session, the union of these rows and the report
 guard's dlmm_report_guard.jsonl turn rows, joined on session_id), at least 10 of them.
@@ -46,8 +51,18 @@ def _slug(text, limit=40):
     return re.sub(r"[^a-z0-9]+", "_", (text or "").lower()).strip("_")[:limit] or "unknown"
 
 
-def classify_outcome(stdout, exit_code):
-    """The turn outcome of one pipeline run, from what it printed and how it exited."""
+_NUMBER = re.compile(r"[-+]?\d+(?:[.,]\d+)*(?:e[-+]?\d+)?%?", re.I)
+
+
+def _gate_slug(text):
+    """A reject reason as a slug without numbers: "close 0.00085 rsi 55.7 st bearish" ->
+    "close_rsi_st_bearish". Prices and indicator values never become part of an outcome."""
+    return _slug(_NUMBER.sub(" ", text or ""))
+
+
+def classify_outcome(stdout, exit_code, reject_gates=None):
+    """The turn outcome of one pipeline run, from what it printed and how it exited.
+    `reject_gates` are the canonical gate ids the run's record_pipeline_reject calls saw."""
     text = stdout or ""
     if "🚀 DEPLOYED" in text or "🧪 DRY RUN DEPLOY" in text:
         return "deployed"
@@ -70,10 +85,12 @@ def classify_outcome(stdout, exit_code):
         return "executor:deploy_failed"
     if exit_code not in (0, None):
         return f"executor:exit_{exit_code}"
+    if reject_gates:
+        return "gate:" + reject_gates[-1]
     for pattern in (r"REJECT(?:ED)?[:\s—-]+([^\n]+)", r"Aborting: ([^\n]+)", r"\[SKIP\] ([^\n]+)"):
         m = re.search(pattern, text)
         if m:
-            return "gate:" + _slug(m.group(1))
+            return "gate:" + _gate_slug(m.group(1))
     if "failed conviction gates" in text:
         return "gate:conviction_floor"
     return "gate:unknown"
@@ -128,6 +145,11 @@ def run_recorded(main, argv, profile_dir, env=None):
     entry = "from_pool" if "--from-pool" in argv else "from_signal" if "--from-signal" in argv else None
     if not session or not entry:
         return main()
+    try:
+        from dlmm_candidate_watch import reset_turn_reject_gates, turn_reject_gates
+    except ImportError:  # labelling falls back to the stdout text
+        reset_turn_reject_gates = turn_reject_gates = lambda: []
+    reset_turn_reject_gates()
     tee = _Tee(sys.stdout)
     sys.stdout, started, code = tee, time.monotonic(), 0
     try:
@@ -141,7 +163,8 @@ def run_recorded(main, argv, profile_dir, env=None):
     finally:
         sys.stdout = tee.stream
         record_turn(profile_dir, session, _arg(argv, "--mode") or "unknown", entry,
-                    classify_outcome("".join(tee.parts), code), time.monotonic() - started)
+                    classify_outcome("".join(tee.parts), code, turn_reject_gates()),
+                    time.monotonic() - started)
 
 
 def _rows(path):

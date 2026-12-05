@@ -132,6 +132,21 @@ def reject_extra(extra):
     return clean
 
 
+# Canonical gate ids this process rejected, in order (for the AI turn journal:
+# dlmm_ai_turns.run_recorded labels an agent turn "gate:<last id>"). In-memory only,
+# filled whether or not DLMM_REJECT_IDENTITY is on; never read by an entry decision.
+_TURN_REJECT_GATES = []
+
+
+def turn_reject_gates():
+    """The gate ids record_pipeline_reject saw in this process, oldest first."""
+    return list(_TURN_REJECT_GATES)
+
+
+def reset_turn_reject_gates():
+    del _TURN_REJECT_GATES[:]
+
+
 def record_pipeline_reject(profile, mode, gate, pool, mint, sol_is_x, name, extra=None):
     """Opt-in identity for a pipeline `Skipping` line (DLMM_REJECT_IDENTITY=1).
 
@@ -145,6 +160,8 @@ def record_pipeline_reject(profile, mode, gate, pool, mint, sol_is_x, name, extr
     `extra` adds gate-specific numeric evidence as top-level fields (see
     reject_extra); identity keys cannot be overwritten.
     """
+    if isinstance(gate, str) and REJECT_GATE.fullmatch(gate):
+        _TURN_REJECT_GATES.append(gate)
     if os.environ.get('DLMM_REJECT_IDENTITY') != '1':
         return False
     try:
