@@ -44,6 +44,40 @@ class Classify(unittest.TestCase):
         for not_wallet in ("abort:parse", "executor:deploy_failed", "gate:x", "deployed"):
             self.assertFalse(t.is_wallet_fault(not_wallet))
 
+    def test_simulation_refusals_are_neither_wallet_nor_ai_faults(self):
+        failed = ('Deployment failed: ENTRY REFUSED: entry simulation failed ({"InstructionError":[2,'
+                  '{"Custom":6040}]}; logs: Program log: bin slippage | Program X failed)')
+        cases = [
+            (failed, 1, "executor:entry_refused:simulation_failed"),
+            ("Deployment failed: ENTRY REFUSED: native reserve simulation unmeasured (balance unreadable)", 1,
+             "executor:entry_refused:simulation_unmeasured"),
+            ("Deployment failed: ENTRY REFUSED: native reserve simulation unmeasured (balance moved 5->6)", 1,
+             "executor:entry_refused:simulation_unmeasured"),
+            ("Deployment failed: ENTRY REFUSED: native reserve simulation unmeasured", 1,   # pre-split text
+             "executor:entry_refused:simulation_unmeasured"),
+            ("Deployment failed: ENTRY REFUSED: rent/fees would breach 0.2 SOL native reserve", 1,
+             "wallet:native_reserve"),
+            ("Deployment failed: native reserve would fall below 0.02 SOL", 1, "wallet:native_reserve"),
+        ]
+        for text, code, want in cases:
+            self.assertEqual(t.classify_outcome(text, code), want, text)
+        for outcome in t.SIMULATION_REFUSALS:
+            self.assertFalse(t.is_wallet_fault(outcome))
+            self.assertFalse(outcome.startswith("abort:"))
+        self.assertTrue(t.is_wallet_fault("wallet:native_reserve"))
+
+    def test_simulation_refusals_do_not_trip_either_verdict(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            mem = Path(tmp)
+            with open(mem / t.TURNS_FILE, "w") as f:
+                for i in range(10):
+                    outcome = "executor:entry_refused:simulation_failed" if i < 6 else "gate:x"
+                    f.write(json.dumps({"ts": T0 - 600, "session_id": f"s{i}", "mode": "pulse",
+                                        "entry": "from_pool", "outcome": outcome, "duration_s": 3.0}) + "\n")
+            v = t.verdict(str(mem), T0)
+        self.assertEqual((v["state"], v["ai_faults"], v["wallet_faults"], v["wallet_refusal"]),
+                         ("healthy", 0, 0, False))
+
     def test_canonical_gate_ids_label_gate_rejects(self):
         self.assertEqual(t.classify_outcome("Skipping X-SOL - 5m dump", 0, ["momentum_m5_dump"]),
                          "gate:momentum_m5_dump")
