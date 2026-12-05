@@ -14,6 +14,13 @@ var, then the default. Parsing matches config.go: unset, malformed or outside
 A pulse entry the old -25 bar would have refused carries
 `signal.downtrend_gate = {"h24_waived": true, "h24_pct": <h24>}`;
 `dlmm_stats.py --h24` judges that cohort (dlmm_cohort_report.py).
+
+Pulse 6h downtrend bar (2026-12-05): `PULSE_MAX_ENTRY_H6_DROP_PCT`, default OFF for
+pulse (every other mode keeps -12). Unset, empty, `off` or `0` means off; a value in
+(-100, 0) is the bar; anything else means the old -12 (the daemon logs it). The daemon
+ships it as `pulse_h6_bar_pct` (0 = off), which wins over this process's env. A pulse
+entry the old -12 bar would have refused carries `signal.downtrend_gate.h6_waived`
+(with `h6_pct`); `dlmm_stats.py --h6` judges that cohort.
 """
 import math
 import os
@@ -61,3 +68,58 @@ def waiver_tag(mode, h24, default_bar):
     if h24 >= default_bar:
         return None
     return {"h24_waived": True, "h24_pct": round(float(h24), 1)}
+
+
+H6_ENV_KEY = "PULSE_MAX_ENTRY_H6_DROP_PCT"
+OLD_H6_BAR = -12.0
+H6_OFF = None  # the bar value meaning "no h6 gate"
+
+
+def _go_float(raw):
+    """strconv.ParseFloat semantics for env text: no surrounding spaces or underscores."""
+    if not isinstance(raw, str) or raw != raw.strip() or "_" in raw:
+        return None
+    try:
+        v = float(raw)
+    except ValueError:
+        return None
+    return v if math.isfinite(v) else None
+
+
+def parse_h6_bar(raw):
+    """Env text -> bar or None (off), as config.getH6DropBar: unset, empty, "off" or a
+    number equal to 0 -> off; a value in (-100, 0) -> that bar; anything else -> -12."""
+    if raw is None or raw == "" or raw == "off":
+        return H6_OFF
+    v = _go_float(raw)
+    if v == 0:
+        return H6_OFF
+    return v if v is not None and -100 < v < 0 else OLD_H6_BAR
+
+
+def pulse_h6_bar(candidate=None, env=None):
+    """The daemon's shipped bar (0 = off) for this candidate, else the env var, else off."""
+    if isinstance(candidate, dict):
+        shipped = candidate.get("pulse_h6_bar_pct")
+        if type(shipped) in (int, float) and math.isfinite(shipped):
+            if shipped == 0:
+                return H6_OFF
+            bar = parse_bar(shipped)
+            if bar is not None:
+                return bar
+    env = os.environ if env is None else env
+    return parse_h6_bar(env.get(H6_ENV_KEY))
+
+
+def h6_bar(mode, candidate, default_bar, env=None):
+    """The h6 bar this candidate is judged against (None = off): pulse's own, else the default."""
+    return pulse_h6_bar(candidate, env) if mode == "pulse" else default_bar
+
+
+def h6_waiver_tag(mode, h6, default_bar):
+    """The `signal.downtrend_gate` fields for a pulse entry the old h6 bar would have refused."""
+    if mode != "pulse" or isinstance(h6, bool) or not isinstance(h6, (int, float)) or not math.isfinite(h6):
+        return None
+    if h6 >= default_bar:
+        return None
+    return {"h6_waived": True, "h6_pct": round(float(h6), 1)}

@@ -259,6 +259,9 @@ def main():
     ap.add_argument("--h24", action="store_true",
                     help="Report pulse closes admitted only by the relaxed pulse h24 downtrend bar "
                          "(PULSE_MAX_ENTRY_H24_DROP_PCT), with the kill-rule verdict, and exit")
+    ap.add_argument("--h6", action="store_true",
+                    help="Report pulse closes admitted only by the relaxed pulse h6 downtrend bar "
+                         "(PULSE_MAX_ENTRY_H6_DROP_PCT, old -12), with the kill-rule verdict and tail test, and exit")
     ap.add_argument("--fee-gate", action="store_true",
                     help="Report pulse closes admitted below the old 0.05 fee/active-TVL bar "
                          "(PULSE_MIN_FEE_ACTIVE_TVL), with the kill-rule verdict and the overlap with "
@@ -279,10 +282,15 @@ def main():
     ap.add_argument("--exit-profile", choices=("p1",),
                     help="Report pulse closes on the P1 exit profile (PULSE_EXIT_PROFILE) against the last "
                          "30 days of legacy pulse closes, with the kill-rule verdict, and exit")
-    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--fee-gate/--reentry/--liq-up/--thin-liq/--relaxed/"
+    ap.add_argument("--since", help="With --bot-band/--two-neg/--h24/--h6/--fee-gate/--reentry/--liq-up/--thin-liq/--relaxed/"
                                     "--exit-profile: only "
                                     "rows on or after this UTC date (YYYY-MM-DD)")
     cli = ap.parse_args()
+
+    if cli.h6:
+        from dlmm_cohort_report import h6_report
+        print(h6_report(PROFILE_DIR, cli.since, apply_realized))
+        return
 
     if cli.fee_gate:
         from dlmm_fee_gate import fee_gate_report

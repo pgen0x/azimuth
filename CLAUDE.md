@@ -257,12 +257,21 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
     (default -50, 2026-11-30; invalid or outside (-100, 0) keeps -50). Pulse
     skips `MomentumReject`, so the pipeline applies it
     (`dlmm_downtrend_gate.py`); the daemon only ships it as
-    `pulse_h24_bar_pct`. h6 (-12) and every other mode (-25) are unchanged. An
+    `pulse_h24_bar_pct`. Every other mode keeps -25. An
     entry the old -25 bar would have refused carries
     `signal.downtrend_gate.h24_waived`; `dlmm_stats.py --h24` judges that
     cohort (`dlmm_cohort_report.py`: revert on any close < -0.03 SOL, or after
     >= 15 closes when the mean and its pool-clustered CI upper bound are both
-    < 0). Reject rows now carry `h24_pct`/`h6_pct` and the bar. Every entry
+    < 0). Pulse's 6h bar is `PULSE_MAX_ENTRY_H6_DROP_PCT` (2026-12-05), default
+    OFF (unset, empty, `off` or 0; a value in (-100, 0) is the bar; anything else
+    keeps the old -12 and the daemon logs it); every other mode keeps -12. The
+    daemon ships it as `pulse_h6_bar_pct` (0 = off), which wins over the pipeline's
+    env, and logs `scanner: pulse h6 bar`. A pulse entry the old -12 bar would have
+    refused carries `signal.downtrend_gate.h6_waived` (merged with `h24_waived`
+    when both apply); `dlmm_stats.py --h6 [--since]` judges it (the shared rule,
+    plus after >= 30 realized closes revert when its worst-5% is > 1.5 pp worse
+    than other pulse closes'). Reject rows now carry `h24_pct`/`h6_pct` and the
+    bar. Every entry
     also carries a measurement-only `signal.reentry` (hours since the last
     close on the same mint, and whether it was a loss); `--reentry` reports
     re-entries <= 6h after a loss close, the evidence for any longer

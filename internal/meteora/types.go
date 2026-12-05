@@ -136,6 +136,9 @@ type Candidate struct {
 	// PulseH24BarPct is the 24h downtrend bar the pipeline must apply to this
 	// pulse candidate (PULSE_MAX_ENTRY_H24_DROP_PCT). Absent on other modes.
 	PulseH24BarPct *float64 `json:"pulse_h24_bar_pct,omitempty"`
+	// PulseH6BarPct is the 6h downtrend bar the pipeline applies to this pulse candidate
+	// (PULSE_MAX_ENTRY_H6_DROP_PCT; 0 = off, the default). Absent on other modes.
+	PulseH6BarPct *float64 `json:"pulse_h6_bar_pct,omitempty"`
 	// PulseLiqMinUSD is the thin-liquidity bar the pipeline applies to this pulse candidate
 	// (PULSE_LIQ_MIN_USD, default 15000; 0 disables). Absent on other modes.
 	PulseLiqMinUSD *float64 `json:"pulse_liq_min_usd,omitempty"`

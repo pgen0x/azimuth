@@ -21,6 +21,12 @@ var momentumClient = &http.Client{Timeout: 10 * time.Second}
 // pipeline. A relaxed bar has a kill rule: dlmm_stats.py --h24.
 const DefaultPulseMaxH24DropPct = -50.0
 
+// OldPulseMaxH6DropPct is the 6h downtrend bar PULSE_MAX_ENTRY_H6_DROP_PCT falls back to
+// when it is malformed or outside (-100, 0); every other mode keeps it in the pipeline.
+// Unset, empty, "off" or 0 turns the pulse h6 gate off (the default since 2026-12-05),
+// shipped on each pulse candidate as pulse_h6_bar_pct = 0. The pipeline applies it.
+const OldPulseMaxH6DropPct = -12.0
+
 // ValidH24DropBar reports whether pct is a usable h24 bar: finite, in (-100, 0).
 func ValidH24DropBar(pct float64) bool {
 	return pct > -100 && pct < 0 // NaN fails both comparisons
