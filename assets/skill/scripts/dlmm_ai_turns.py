@@ -21,6 +21,8 @@ indicator value lands in an outcome. Gate outcomes are never faults.
 
 Verdict: the turns of the last 6h (one per session, the union of these rows and the report
 guard's dlmm_report_guard.jsonl turn rows, joined on session_id), at least 10 of them.
+  - simulation refusal (executor:entry_refused:simulation_failed / _unmeasured): the executor's
+    unsigned entry simulation failed or could not be read. Neither a wallet nor an AI fault.
   - wallet fault: a turn whose pipeline run ended in a wallet-level refusal (ENTRY REFUSED,
     ENTRY PENDING, native reserve, the wallet SOL floor). Never an AI fault: rerouting to the
     deterministic pipeline would meet the same refusal. If wallet faults are >= 50% of turns the
@@ -74,7 +76,14 @@ def classify_outcome(stdout, exit_code, reject_gates=None):
         return "abort:parse"
     m = re.search(r"ENTRY (REFUSED|PENDING):\s*([^\n(;]*)", text)
     if m:
-        if "native" in m.group(2).lower() and "reserve" in m.group(2).lower():
+        reason = m.group(2).lower()
+        # The executor's unsigned simulation failed or could not be read: a pool/RPC event,
+        # not the wallet (dlmm_executor.js assertNativeReserve, 2026-12-05).
+        if "entry simulation failed" in reason:
+            return "executor:entry_refused:simulation_failed"
+        if "simulation unmeasured" in reason:
+            return "executor:entry_refused:simulation_unmeasured"
+        if "would breach" in reason and "reserve" in reason:
             return "wallet:native_reserve"
         return f"executor:entry_{m.group(1).lower()}:{_slug(m.group(2))}"
     if re.search(r"native (SOL )?reserve", text, re.I):
@@ -96,7 +105,13 @@ def classify_outcome(stdout, exit_code, reject_gates=None):
     return "gate:unknown"
 
 
+# Executor refusals that are neither the wallet nor the AI: the entry's own simulation.
+SIMULATION_REFUSALS = ("executor:entry_refused:simulation_failed", "executor:entry_refused:simulation_unmeasured")
+
+
 def is_wallet_fault(outcome):
+    if outcome in SIMULATION_REFUSALS:
+        return False
     return outcome.startswith("wallet:") or outcome.startswith("executor:entry_refused") \
         or outcome.startswith("executor:entry_pending")
 

@@ -1257,10 +1257,17 @@ vm.runInNewContext("const productionExitTransport=confirmExitTransaction;confirm
     assert.equal(fs.readdirSync(path.join(root,"memories/dlmm_entries")).length,entriesBeforeReserve);
   }
   reservePost=20000000; reserveError="failed";
-  assert.match((await deploy()).error,/unmeasured/);
+  // A failed simulation refuses with its own error, not as a reserve condition.
+  let refused=(await deploy()).error;
+  assert.match(refused,/ENTRY REFUSED: entry simulation failed \("failed"; logs: none\)/);
+  assert.doesNotMatch(refused,/native reserve/);
+  assert.equal(sends,beforeReserve);
   reserveError=null;reserveChanged=true;
-  assert.match((await deploy()).error,/unmeasured/);
-  reserveChanged=false;reservePost=300000000;
+  assert.match((await deploy()).error,/native reserve simulation unmeasured \(balance moved 300000000->300000001\)/);
+  reserveChanged=false;reservePost=undefined;
+  assert.match((await deploy()).error,/native reserve simulation unmeasured \(balance unreadable\)/);
+  reservePost=300000000;
+  assert.equal(sends,beforeReserve);
   clearMarker(); sendError = false; buildError = true;
   await assert.rejects(deploy(), /RPC endpoints failed/);
   assert.equal(sends, 3); assert.ok(!fs.existsSync(marker));
@@ -1396,6 +1403,24 @@ vm.runInNewContext("const productionExitTransport=confirmExitTransaction;confirm
   assert.equal(pdaSimulations,2);assert.equal(lastSignedKeys.length,2);
   assert.equal(JSON.parse(fs.readFileSync(path.join(root,"memories/dlmm_entries",fallbackEntry.position+".json"))).position_creation.kind,"keypair");
   assert.equal(fs.existsSync(path.join(root,"memories/dlmm_entries/pda-simulation-fallback.json")),false);
+  Connection.prototype.simulateTransaction=defaultSimulation;clearMarker();
+  // The PDA -> keypair fallback keeps firing for every simulation refusal text: a balance
+  // that moved during the PDA simulation also switches; a failed keypair simulation then
+  // refuses with the program error and its last log lines.
+  pdaMode="simulation-fallback";pdaSimulations=0;let pdaBalanceReads=0;
+  const savedBalance=Connection.prototype.getBalanceAndContext;
+  Connection.prototype.getBalanceAndContext=async()=>({context:{slot:10},value:300000000+(++pdaBalanceReads===2?7:0)});
+  const movedFallback=await deploy();
+  assert.equal(movedFallback.success,true);assert.match(movedFallback.position,/^position-/);
+  Connection.prototype.getBalanceAndContext=savedBalance;clearMarker();
+  const noisyLogs=Array.from({length:9},(_,i)=>`Program log: line ${i} `+"x".repeat(200));
+  Connection.prototype.simulateTransaction=async()=>({context:{slot:10},
+    value:{err:{InstructionError:[2,{Custom:6040}]},logs:noisyLogs,accounts:[{lamports:300000000}]}});
+  const bothFailed=(await deploy()).error;
+  assert.match(bothFailed,/^ENTRY REFUSED: entry simulation failed \(\{"InstructionError":\[2,\{"Custom":6040\}\]\}; logs: Program log: line 3 /);
+  assert.doesNotMatch(bothFailed,/line 2 /);                       // only the last 6 lines
+  assert.ok(bothFailed.length<1000,bothFailed.length);              // bounded
+  assert.doesNotMatch(bothFailed,/\n/);
   Connection.prototype.simulateTransaction=defaultSimulation;clearMarker();
   pdaMode="reserve-floor";reservePost=19999999;
   const beforePdaFloor=sends;

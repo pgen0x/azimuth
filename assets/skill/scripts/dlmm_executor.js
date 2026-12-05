@@ -878,7 +878,26 @@ async function assertRootBudget() {
   if (!decision.allow) throw new Error(`ENTRY REFUSED: ${decision.reason}`);
 }
 
+// Simulation refusals carry their own evidence, bounded so a journal row stays one line.
+const SIM_ERROR_MAX = 300, SIM_LOGS_MAX = 600, SIM_LOG_LINES = 6;
+function simulationFailureText(value) {
+  const oneLine = text => String(text).replace(/\s+/g, " ").trim();
+  let err;
+  try { err = JSON.stringify(value?.err); } catch { err = String(value?.err); }
+  const logs = Array.isArray(value?.logs) ? value.logs.slice(-SIM_LOG_LINES).map(oneLine).join(" | ") : "";
+  return `${oneLine(err).slice(0, SIM_ERROR_MAX)}; logs: ${logs.slice(0, SIM_LOGS_MAX) || "none"}`;
+}
+
+// Refusals an unsigned simulation produced: the only ones that may switch a wallet-PDA
+// entry back to a keypair position. Every one of them still refuses the entry itself.
+function isSimulationRefusal(error) {
+  const text = String(error?.message || "");
+  return text.includes("simulation unmeasured") || text.includes("entry simulation failed");
+}
+
 // Guard native cash after the exact transaction, including rent and network fees.
+// Each failure mode refuses with its own text (2026-12-05); none of them is a wallet
+// condition except the reserve breach itself.
 async function assertNativeReserve(connection, wallet, transaction) {
   const before = await connection.getBalanceAndContext(wallet.publicKey, "confirmed");
   const simulated = await connection.simulateTransaction(transaction, {
@@ -888,8 +907,12 @@ async function assertNativeReserve(connection, wallet, transaction) {
   const after = await connection.getBalanceAndContext(wallet.publicKey,
     { commitment: "confirmed", minContextSlot: simulated.context.slot });
   const post = simulated.value.accounts?.[0]?.lamports;
-  if (simulated.value.err || !Number.isSafeInteger(post) || !Number.isSafeInteger(before.value)
-      || before.value !== after.value) throw new Error("ENTRY REFUSED: native reserve simulation unmeasured");
+  if (simulated.value.err)
+    throw new Error(`ENTRY REFUSED: entry simulation failed (${simulationFailureText(simulated.value)})`);
+  if (!Number.isSafeInteger(post) || !Number.isSafeInteger(before.value) || !Number.isSafeInteger(after.value))
+    throw new Error("ENTRY REFUSED: native reserve simulation unmeasured (balance unreadable)");
+  if (before.value !== after.value)
+    throw new Error(`ENTRY REFUSED: native reserve simulation unmeasured (balance moved ${before.value}->${after.value})`);
   if (post < nativeCashPolicy().native_reserve_lamports) throw new Error("ENTRY REFUSED: rent/fees would breach 0.2 SOL native reserve");
 }
 
@@ -1095,7 +1118,7 @@ async function deployPosition(poolAddressStr, amountX, amountY, binsBelow, binsA
           };
           try { await simulate(tx); }
           catch (error) {
-            if (!fallback || !error.message.includes("simulation unmeasured")) throw error;
+            if (!fallback || !isSimulationRefusal(error)) throw error;
             // Only a failed unsigned simulation may switch back. Never rebuild
             // or change identity after persistence, signing or submission.
             newPosition = fallback.signer;
@@ -2576,5 +2599,5 @@ function exitAfterResult(grace = EXIT_GRACE_MS) {
 }
 
 if (require.main === module) main().then(() => exitAfterResult());
-module.exports = { exitAfterResult, resolveEntryActiveBin, settlementInventory, settlementBlocksEntry, settlementDustValue, swapAmountRaw, reclaimEmptyAccounts, rentDeferralReason, liquidateLegacyBags, reconcileStaleMarkersCommand, clearDeployReservation, assertRootBudget, assertNotRiskPaused, reconcileAccounting, recordSubmission, closePosition, swapToken, confirmSignedTransaction, deployPosition, acquireDeployLock, acquireSwapLock, reconcilePendingSwap,
+module.exports = { isSimulationRefusal, simulationFailureText, exitAfterResult, resolveEntryActiveBin, settlementInventory, settlementBlocksEntry, settlementDustValue, swapAmountRaw, reclaimEmptyAccounts, rentDeferralReason, liquidateLegacyBags, reconcileStaleMarkersCommand, clearDeployReservation, assertRootBudget, assertNotRiskPaused, reconcileAccounting, recordSubmission, closePosition, swapToken, confirmSignedTransaction, deployPosition, acquireDeployLock, acquireSwapLock, reconcilePendingSwap,
   assertNoTokenExposure, positionIsEmpty, positionAccountExists, slippageBpsToPercent, settlementRentClose, ordinarySettlementRentClose, tokenAccountCanClose, getPositionRiskMark, candidateBinSnapshot };
