@@ -21,6 +21,16 @@ import (
 // exit profile) and returns the forwarded candidate.
 func forwardedRelaxed(t *testing.T, floor float64, pvp bool, h1 float64, exitProfile ...string) map[string]any {
 	t.Helper()
+	return forwardedRelaxedWith(t, func(c *config.Config) {
+		c.PulseConvictionFloor, c.PulsePVPReject, c.PulseMaxH1DropPct = floor, pvp, h1
+		c.PulseExitProfile = strings.Join(exitProfile, "")
+	})
+}
+
+// forwardedRelaxedWith runs one pulse poll with a config edited by set and returns the
+// forwarded candidate.
+func forwardedRelaxedWith(t *testing.T, set func(*config.Config)) map[string]any {
+	t.Helper()
 	dir := t.TempDir()
 	t.Setenv("SOLANA_DELIVERY_PATH", filepath.Join(dir, "deliveries.jsonl"))
 	t.Setenv("SOLANA_CANDIDATE_WATCH_PATH", filepath.Join(dir, "watch.jsonl"))
@@ -42,10 +52,10 @@ func forwardedRelaxed(t *testing.T, floor float64, pvp bool, h1 float64, exitPro
 		}
 		return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(body))}, nil
 	})
-	s := &Scanner{cfg: config.Config{DiscoverURL: "https://discovery.test", WebhookURL: "https://webhook.test",
-		SeenTTL: time.Hour, PulseSeenTTL: 2 * time.Hour,
-		PulseConvictionFloor: floor, PulsePVPReject: pvp, PulseMaxH1DropPct: h1,
-		PulseExitProfile: strings.Join(exitProfile, "")},
+	cfg := config.Config{DiscoverURL: "https://discovery.test", WebhookURL: "https://webhook.test",
+		SeenTTL: time.Hour, PulseSeenTTL: 2 * time.Hour}
+	set(&cfg)
+	s := &Scanner{cfg: cfg,
 		seen: store.New("", "test", time.Hour), dep: deploy.New("", "", time.Minute),
 		fwd: webhook.New("https://webhook.test", "test"),
 		now: func() time.Time { return time.Unix(1_800_000_000, 0) }}
@@ -94,6 +104,21 @@ func TestPulseCandidateCarriesTheExitProfile(t *testing.T) {
 	plain, _ := json.Marshal(meteora.Candidate{})
 	if strings.Contains(string(plain), "pulse_exit_profile") {
 		t.Fatalf("other modes must omit pulse_exit_profile: %s", plain)
+	}
+}
+
+// The pipeline applies the pulse h6 bar, so every pulse candidate carries one: the
+// default 0 (off), a valid bar, or the old -12 for a value set outside config.Load.
+func TestPulseCandidateCarriesTheH6Bar(t *testing.T) {
+	for _, tc := range []struct{ cfg, want float64 }{{0, 0}, {-12, -12}, {-20, -20}, {5, -12}, {-150, -12}} {
+		got := forwardedRelaxedWith(t, func(c *config.Config) { c.PulseMaxH6DropPct = tc.cfg })["pulse_h6_bar_pct"]
+		if got != tc.want {
+			t.Fatalf("PulseMaxH6DropPct=%v shipped %v, want %v", tc.cfg, got, tc.want)
+		}
+	}
+	plain, _ := json.Marshal(meteora.Candidate{})
+	if strings.Contains(string(plain), "pulse_h6_bar_pct") {
+		t.Fatalf("other modes must omit pulse_h6_bar_pct: %s", plain)
 	}
 }
 

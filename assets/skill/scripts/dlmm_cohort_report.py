@@ -13,7 +13,7 @@ pulse close, and judges the cohort:
   KEEP    otherwise
 
 Used by `dlmm_stats.py --two-neg` (dlmm_two_neg_report.py), `--h24`,
-`--reentry`, `--liq-up`, `--relaxed` (which adds a tail test) and `--exit-profile p1`
+`--h6` (which adds a tail test), `--reentry`, `--liq-up`, `--relaxed` (which adds a tail test) and `--exit-profile p1`
 (which judges an exit profile against 30 days of legacy pulse closes, with a tail test). Unmeasured closes are counted, never read as 0.
 `--thin-liq` judges a refusal instead (no closes): see thin_liq_report.
 """
@@ -94,6 +94,47 @@ def h24_report(profile_dir, since=None, apply_realized=None):
                          "Pulse h24 downtrend bar (PULSE_MAX_ENTRY_H24_DROP_PCT)",
                          "set PULSE_MAX_ENTRY_H24_DROP_PCT=-25 in the daemon .env (and the profile .env "
                          "if the agent path runs the pipeline), then restart the daemon.")
+
+
+def is_h6_waived(rec):
+    gate = signal_field(rec, "downtrend_gate")
+    return isinstance(gate, dict) and gate.get("h6_waived") is True
+
+
+# Pulse h6 downtrend bar (PULSE_MAX_ENTRY_H6_DROP_PCT, default off, old -12). Pre-registered
+# kill rule (2026-12-05): the shared rule above, plus a tail test after >= 30 realized closes:
+# REVERT when the cohort's worst-5% is worse than the other pulse closes' by > 1.5 pp.
+H6_TAIL_GAP_PP = 1.5
+H6_REVERT_HINT = ("set PULSE_MAX_ENTRY_H6_DROP_PCT=-12 in the daemon env file (it ships the bar on "
+                  "every pulse candidate) and the profile env file, then restart the daemon.")
+
+
+def h6_report(profile_dir, since=None, apply_realized=None):
+    """Kill-rule report for pulse entries admitted only by the relaxed h6 bar."""
+    text = cohort_report(profile_dir, since, apply_realized, is_h6_waived, "h6_waived",
+                         "Pulse h6 downtrend bar (PULSE_MAX_ENTRY_H6_DROP_PCT, old -12)", H6_REVERT_HINT)
+    memories = os.path.join(profile_dir, "memories")
+    cutoff = since_ts(since)
+    closes = [r for r in _rows(os.path.join(memories, "dlmm_closes.jsonl"))
+              if r.get("mode") == "pulse" and not r.get("dry_run") and (r.get("ts") or 0) >= cutoff]
+    if apply_realized is not None:
+        apply_realized(closes, os.path.join(memories, "dlmm_realized.jsonl"))
+    _deposits(closes, os.path.join(memories, "dlmm_realized.jsonl"))
+    tag_cohorts(closes, is_h6_waived, "h6_waived")
+    mine = [r for r in closes if r["_cohort"] == "h6_waived"]
+    other = [r for r in closes if r["_cohort"] != "h6_waived"]
+    w_mine, n_mine = worst5_pct(mine)
+    w_other, _ = worst5_pct(other)
+    fmt = lambda v: f"{v:+.2f}%" if v is not None else "n/a"
+    lines = [text, f"Tail: worst-5% mean per close {fmt(w_mine)} ({n_mine} realized) vs other {fmt(w_other)}."]
+    tail = tail_verdict(mine, other, H6_TAIL_GAP_PP)
+    if tail:
+        lines.append(f"Kill rule (h6_waived) TAIL: {tail[0]}: {tail[1]}. Revert: {H6_REVERT_HINT}")
+    lines.append(f"Tail rule: after >= {TAIL_MIN_CLOSES} realized closes, revert when the cohort's worst-5% "
+                 f"mean is worse than other's by > {H6_TAIL_GAP_PP:.1f} pp. A tail REVERT overrides KEEP/WAIT.")
+    h24 = sum(1 for r in mine if is_h24_waived(r))
+    lines.append(f"Overlap with h24_waived: {h24} of {len(mine)} h6_waived closes.")
+    return "\n".join(lines)
 
 
 def is_reentry_after_loss(rec):

@@ -159,3 +159,18 @@ func TestPulseExitProfile(t *testing.T) {
 		}
 	}
 }
+
+func TestPulseMaxH6DropPct(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  float64
+	}{
+		{"", 0}, {"off", 0}, {"0", 0}, {"0.0", 0}, {"-12", -12}, {"-20.5", -20.5}, {"-99.9", -99.9},
+		{"5", -12}, {"-100", -12}, {"oops", -12}, {"NaN", -12}, {"-Inf", -12}, {" -20", -12},
+	} {
+		t.Setenv("PULSE_MAX_ENTRY_H6_DROP_PCT", tc.value)
+		if got := Load().PulseMaxH6DropPct; got != tc.want {
+			t.Errorf("PULSE_MAX_ENTRY_H6_DROP_PCT=%q: got %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

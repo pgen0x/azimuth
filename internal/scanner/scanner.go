@@ -322,6 +322,8 @@ func (s *Scanner) Run(ctx context.Context) {
 			s.cfg.PulseMinFeeActiveTVL, s.cfg.PulseNearMissFeeFloor)
 		log.Printf("scanner: pulse h24 downtrend bar (h24_drop_max=%g%%, applied by the pipeline)",
 			s.cfg.PulseMaxH24DropPct)
+		log.Printf("scanner: pulse h6 bar (h6_drop_max=%s, applied by the pipeline; old bar %g%%)",
+			h1BarLabel(pulseH6Bar(s.cfg.PulseMaxH6DropPct)), meteora.OldPulseMaxH6DropPct)
 		log.Printf("scanner: pulse thin-liquidity bar (liq_min_usd=%g, applied by the pipeline; 0 disables)",
 			s.cfg.PulseLiqMinUSD)
 		log.Printf("scanner: pulse relaxed gates (conviction_floor=%g, pvp_reject=%v, h1_drop_max=%s, applied by the pipeline)",
@@ -1162,6 +1164,10 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 			// A zero-value Config (tests, embedders) still ships a valid profile.
 			cand.PulseExitProfile = meteora.ParsePulseExitProfile(s.cfg.PulseExitProfile)
 		}
+		if mp.Mode == "pulse" {
+			h6 := pulseH6Bar(s.cfg.PulseMaxH6DropPct)
+			cand.PulseH6BarPct = &h6
+		}
 		if mp.Mode == "pulse" && meteora.ValidH24DropBar(s.cfg.PulseMaxH24DropPct) {
 			h24 := s.cfg.PulseMaxH24DropPct
 			cand.PulseH24BarPct = &h24
@@ -1317,7 +1323,16 @@ func (s *Scanner) pollMode(ctx context.Context, mp meteora.ModeParams) {
 	log.Print(line)
 }
 
-// h1BarLabel renders the pulse h1 bar for the startup line: 0 is off.
+// pulseH6Bar is the h6 bar to ship: 0 (off) or a valid bar; anything else the old -12, so a
+// config set outside Load (tests, embedders) never ships a looser bar.
+func pulseH6Bar(bar float64) float64 {
+	if bar == 0 || meteora.ValidH24DropBar(bar) {
+		return bar
+	}
+	return meteora.OldPulseMaxH6DropPct
+}
+
+// h1BarLabel renders a pulse h1 or h6 bar for the startup line: 0 is off.
 func h1BarLabel(bar float64) string {
 	if bar == 0 {
 		return "off"
