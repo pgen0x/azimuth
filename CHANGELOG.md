@@ -5,6 +5,18 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.0](https://github.com/pgen0x/azimuth/compare/v2.33.1...v2.34.0) (2026-12-05)
+
+
+### Features
+
+* **pipeline:** relax the pulse h6 downtrend bar behind PULSE_MAX_ENTRY_H6_DROP_PCT with a kill rule ([#372](https://github.com/pgen0x/azimuth/issues/372)) ([669f28d](https://github.com/pgen0x/azimuth/commit/669f28d81087f0ed311d2cdf72096ca4e2ae0fa5))
+
+
+### Bug Fixes
+
+* **tests:** update two stale source-anchored tests and run every Python test in CI ([#374](https://github.com/pgen0x/azimuth/issues/374)) ([3d8a65b](https://github.com/pgen0x/azimuth/commit/3d8a65bdc824b918147904c80dc12eb4fead8cbb))
+
 ## [2.33.1](https://github.com/pgen0x/azimuth/compare/v2.33.0...v2.33.1) (2026-12-05)
 
 
