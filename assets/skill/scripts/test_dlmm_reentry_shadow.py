@@ -165,7 +165,10 @@ class PipelineBlockedTests(unittest.TestCase):
         reject = src.index('record_pipeline_reject(PROFILE_DIR, mode, "momentum_m5_dump"', branch)
         self.assertLess(call, reject)
         self.assertNotIn("continue", src[branch:call])
-        self.assertIn("continue", src[reject:src.index("if h1 is not None and h1 < -15.0:", reject)])
+        # ...and the branch ends in `continue` before the next momentum gate (h1) starts. Anchored
+        # on that gate's reject id rather than its bar, which is env-driven since #365.
+        next_gate = src.index('"momentum_h1"', reject)
+        self.assertIn("continue", src[reject:src.rindex("\n        if ", reject, next_gate)])
         line = src[src.rindex("\n", 0, call) + 1:src.index("\n", call)]
         self.assertTrue(line.strip().startswith("record_reentry_blocked("), line)
 
