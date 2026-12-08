@@ -196,9 +196,20 @@ class Report(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def write(self, watch_rows, paths, deploys_per_day=None):
+    def write(self, watch_rows, paths, deploys_per_day=None, rejects_per_day=None):
+        """`rejects_per_day` maps a UTC day to (thin_liquidity rejects, other pulse rejects)."""
         (self.mem / "dlmm_candidate_watch.jsonl").write_text("".join(json.dumps(r) + "\n" for r in watch_rows))
         (self.mem / "dlmm_candidate_price_paths.jsonl").write_text("".join(json.dumps(r) + "\n" for r in paths))
+        rejects = []
+        for day, (thin, other) in (rejects_per_day or {}).items():
+            rejects += [{"ts": day * 86400 + 60 + i, "mode": "pulse", "gate": "thin_liquidity", "pool": POOL}
+                        for i in range(thin)]
+            rejects += [{"ts": day * 86400 + 600 + i, "mode": "pulse", "gate": "momentum_m5_dump", "pool": DEEP}
+                        for i in range(other)]
+        rejects.append({"ts": T0, "mode": "turnover", "gate": "thin_liquidity", "pool": POOL})  # other modes never count
+        (self.mem / "dlmm_pipeline_rejects.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rejects))
+        for f in (self.mem / "dlmm_entries").iterdir():
+            f.unlink()
         for day, n in (deploys_per_day or {}).items():
             for i in range(n):
                 (self.mem / "dlmm_entries" / f"e{day}_{i}.json").write_text(json.dumps(
@@ -280,23 +291,72 @@ class Report(unittest.TestCase):
         day0 = (T0 + 10 * 86400) // 86400                   # "now" falls on day0; day0-1 is the last full day
         deploys = {d: 10 for d in range(day0 - 12, day0 - 3)}
         deploys.update({day0 - 3: 5, day0 - 2: 4, day0 - 1: 3})  # three straight days < 60% of the trailing 7d
-        self.write([], [], deploys)
+        material = {d: (2, 4) for d in range(day0 - 3, day0)}     # thin_liquidity = 33% of each day's rejects
+        self.write([], [], deploys, material)
         out = self.report()
         self.assertIn("Pulse deploys, last 3 complete UTC days: 5, 4, 3", out)
-        self.assertIn("Kill rule (thin_liquidity): REVERT: pulse deploys were below 60% of the trailing-7d rate "
-                      "for 3 straight days", out)
+        self.assertIn("below 60% of the trailing-7d rate: 3, of which 3 with thin_liquidity >= 25%", out)
+        self.assertIn("(current run 3, longest 3)", out)
+        self.assertIn("Kill rule (thin_liquidity): REVERT: pulse deploys have been below 60% of the trailing-7d "
+                      "rate for 3 straight days with thin_liquidity >= 25%", out)
         deploys[day0 - 2] = 9                                 # the run breaks: two days are not three
-        for f in (self.mem / "dlmm_entries").iterdir():
-            f.unlink()
-        self.write([], [], deploys)
+        self.write([], [], deploys, material)
         self.assertIn("Kill rule (thin_liquidity): WAIT", self.report())
+
+    def test_a_drought_the_refusal_did_not_cause_keeps(self):
+        day0 = (T0 + 10 * 86400) // 86400
+        deploys = {d: 10 for d in range(day0 - 12, day0 - 3)}
+        deploys.update({day0 - 3: 5, day0 - 2: 4, day0 - 1: 3})
+        # Supply dried up but the refusal was a small share of the rejects (1 of 9 = 11%), or absent.
+        self.write([], [], deploys, {day0 - 3: (1, 8), day0 - 2: (1, 8), day0 - 1: (0, 8)})
+        out = self.report()
+        self.assertIn("below 60% of the trailing-7d rate: 3, of which 0 with thin_liquidity", out)
+        self.assertIn("Kill rule (thin_liquidity): WAIT", out)
+        # Exactly 25% counts: material is >= the share, and a day with no thin rejects never does.
+        self.write([], [], deploys, {d: (1, 3) for d in range(day0 - 3, day0)})
+        self.assertIn("Kill rule (thin_liquidity): REVERT", self.report())
+
+    def test_a_run_that_already_ended_does_not_revert(self):
+        day0 = (T0 + 20 * 86400) // 86400
+        deploys = {d: 10 for d in range(day0 - 20, day0)}
+        deploys.update({day0 - 10: 2, day0 - 9: 2, day0 - 8: 2, day0 - 7: 2})  # a 4-day run, ended a week ago
+        self.write([], [], deploys, {d: (3, 1) for d in range(day0 - 20, day0)})
+        out = self.report(now=T0 + 20 * 86400)
+        self.assertIn("(current run 0, longest 4)", out)
+        self.assertIn("Kill rule (thin_liquidity): WAIT", out)
+
+    def test_days_before_the_gate_went_live_never_count(self):
+        live = cr.since_ts(cr.THIN_LIVE_DATE) // 86400
+        deploys = {d: 10 for d in range(live - 20, live - 5)}
+        deploys.update({live - 5: 1, live - 4: 1, live - 3: 1, live - 2: 1, live - 1: 1})  # pre-gate drought
+        deploys.update({d: 10 for d in range(live, live + 4)})
+        self.write([], [], deploys, {d: (5, 0) for d in range(live - 20, live + 4)})
+        out = self.report(now=(live + 4) * 86400 + 3600)
+        self.assertIn(f"since the gate went live ({cr.THIN_LIVE_DATE})", out)
+        self.assertIn("(current run 0, longest 0)", out)
+        self.assertIn("Kill rule (thin_liquidity): WAIT", out)
+        # The first refusal row moves the live day earlier, never later.
+        self.assertEqual(cr.thin_live_day([refusal(POOL, (live - 3) * 86400 + 5)]), live - 3)
+        self.assertEqual(cr.thin_live_day([refusal(POOL, (live + 3) * 86400)]), live)
+        self.assertEqual(cr.thin_live_day([dict(refusal(POOL, 0), source="other")]), live)
+
+    def test_reject_share_by_day(self):
+        rows = [{"ts": 86400 * 3 + 1, "mode": "pulse", "gate": "thin_liquidity"},
+                {"ts": 86400 * 3 + 2, "mode": "pulse", "gate": "volatility"},
+                {"ts": 86400 * 4, "mode": "pulse", "gate": "volatility"},
+                {"ts": 86400 * 3, "mode": "turnover", "gate": "thin_liquidity"}, {"mode": "pulse", "ts": "x"}]
+        self.assertEqual(cr.thin_reject_share_by_day(rows), {3: (1, 2), 4: (0, 1)})
 
     def test_starvation_ignores_recenters_dry_runs_and_other_modes(self):
         entries = [{"mode": "pulse", "deployed_at": 86400 * 5}, {"mode": "pulse", "deployed_at": 86400 * 5, "dry_run": True},
                    {"mode": "pulse", "deployed_at": 86400 * 5, "recenter_of": "X"},
                    {"mode": "turnover", "deployed_at": 86400 * 5}, {"mode": "pulse", "deployed_at": "x"}]
         self.assertEqual(cr.pulse_deploys_by_day(entries), {5: 1})
-        self.assertEqual(cr.starvation({}, 10, 20), ([], 0))  # a zero baseline flags nothing
+        self.assertEqual(cr.starvation({}, 10, 20), ([], 0, 0))  # a zero baseline flags nothing
+        days = {d: 10 for d in range(0, 20)}
+        days.update({12: 1, 13: 1, 19: 1})
+        self.assertEqual(cr.starvation(days, 10, 19), ([12, 13, 19], 2, 1))
+        self.assertEqual(cr.starvation(days, 10, 19, material=lambda d: d != 13), ([12, 19], 1, 1))
 
     def test_stats_cli(self):
         self.write([], [])
