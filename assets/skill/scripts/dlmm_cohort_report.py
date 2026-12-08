@@ -373,12 +373,20 @@ def exit_profile_report(profile_dir, profile="p1", since=None, apply_realized=No
 #   REVERT  pulse deploys < 60% of the trailing-7d daily rate for 3 straight UTC days
 #   WAIT    fewer than 30 modelled candidates
 #   KEEP    otherwise
+# The starvation leg (amended 2026-12-08) reads only complete UTC days on/after the
+# gate went live (THIN_LIVE_DATE, or the first refusal row if earlier), counts a low
+# day only when thin_liquidity is >= STARVE_SHARE of that day's pulse pipeline
+# rejects, and reverts on the CURRENT run only. A pre-gate drought, a drought the
+# refusal did not cause, or a run that already ended is not evidence now.
 THIN_SOURCE = "thin_liquidity_shadow"
 THIN_MIN_MODELLED = 30
 THIN_REVERT_MEAN_PCT = 0.10
 THIN_DEDUP_S = 1800           # one refused candidate per pool per 30 min
 STARVE_RATIO = 0.60
 STARVE_DAYS = 3
+STARVE_SHARE = 0.25            # thin_liquidity share of a day's pulse pipeline rejects
+THIN_LIVE_DATE = "2026-12-02"  # the PULSE_LIQ_MIN_USD refusal went live
+THIN_GATE = "thin_liquidity"
 DAY = 86400
 
 
@@ -421,19 +429,43 @@ def pulse_deploys_by_day(entries):
     return days
 
 
-def starvation(days, first_day, last_day):
-    """Flagged UTC days in [first_day, last_day] and the longest straight run.
-    A day is flagged when its pulse deploys are < 60% of the mean of the 7 days
-    before it (a zero baseline flags nothing)."""
+def starvation(days, first_day, last_day, material=None):
+    """Flagged UTC days in [first_day, last_day], the longest straight run and the
+    run still open at last_day (the current run). A day is flagged when its pulse
+    deploys are < 60% of the mean of the 7 days before it (a zero baseline flags
+    nothing) and, when `material` is given, material(day) is true."""
     flagged, run, longest = [], 0, 0
     for d in range(first_day, last_day + 1):
         base = sum(days.get(d - k, 0) for k in range(1, 8)) / 7
-        hit = base > 0 and days.get(d, 0) < STARVE_RATIO * base
+        hit = base > 0 and days.get(d, 0) < STARVE_RATIO * base and (material is None or material(d))
         if hit:
             flagged.append(d)
         run = run + 1 if hit else 0
         longest = max(longest, run)
-    return flagged, longest
+    return flagged, longest, run
+
+
+def thin_live_day(watch_rows):
+    """First UTC day the refusal could have starved anything: the earlier of
+    THIN_LIVE_DATE and the first thin-liquidity refusal row."""
+    from dlmm_bot_band import _finite
+    days = [since_ts(THIN_LIVE_DATE) // DAY]
+    days += [int(r["ts"] // DAY) for r in watch_rows
+             if r.get("source") == THIN_SOURCE and _finite(r.get("ts"))]
+    return min(days)
+
+
+def thin_reject_share_by_day(reject_rows):
+    """{UTC day: (thin_liquidity rejects, all pulse pipeline rejects)}."""
+    from dlmm_bot_band import _finite
+    out = {}
+    for r in reject_rows:
+        if r.get("mode") != "pulse" or not _finite(r.get("ts")):
+            continue
+        d = int(r["ts"] // DAY)
+        thin, total = out.get(d, (0, 0))
+        out[d] = (thin + (r.get("gate") == THIN_GATE), total + 1)
+    return out
 
 
 def _entries(memories):
@@ -455,9 +487,11 @@ def _entries(memories):
 
 
 def thin_liq_verdict(n, mean, ci, starve_run):
+    """`starve_run` is the CURRENT run of material low days, never a past one."""
     if starve_run >= STARVE_DAYS:
-        return "REVERT", (f"pulse deploys were below {STARVE_RATIO:.0%} of the trailing-7d rate for "
-                          f"{starve_run} straight days (starvation)")
+        return "REVERT", (f"pulse deploys have been below {STARVE_RATIO:.0%} of the trailing-7d rate for "
+                          f"{starve_run} straight days with thin_liquidity >= {STARVE_SHARE:.0%} of each "
+                          f"day's pulse rejects (starvation)")
     if n < THIN_MIN_MODELLED:
         return "WAIT", f"{n} refused candidates with a modelled path, rule needs {THIN_MIN_MODELLED}"
     if mean >= THIN_REVERT_MEAN_PCT and ci and ci[0] > 0:
@@ -494,14 +528,17 @@ def thin_liq_report(profile_dir, since=None, now=None):
         reasons[m["reason"]] = reasons.get(m["reason"], 0) + 1
     days = pulse_deploys_by_day(_entries(memories))
     last_day = int(now // DAY) - 1                    # the latest complete UTC day
-    first_day = int(cutoff // DAY) if cutoff else (min(days) if days else last_day + 1)
-    flagged, longest = starvation(days, first_day, last_day)
-    run_now = 0
-    for d in range(last_day, first_day - 1, -1):
-        if d not in flagged:
-            break
-        run_now += 1
-    verdict, why = thin_liq_verdict(len(vals), mean, ci, longest)
+    live_day = thin_live_day(_rows(os.path.join(memories, "dlmm_candidate_watch.jsonl")))
+    first_day = max(live_day, int(cutoff // DAY)) if cutoff else live_day
+    shares = thin_reject_share_by_day(_rows(os.path.join(memories, "dlmm_pipeline_rejects.jsonl")))
+
+    def material(d):
+        thin, total = shares.get(d, (0, 0))
+        return thin > 0 and thin >= STARVE_SHARE * total
+    low, _, _ = starvation(days, first_day, last_day)
+    flagged, longest, run_now = starvation(days, first_day, last_day, material)
+    verdict, why = thin_liq_verdict(len(vals), mean, ci, run_now)
+    live = time.strftime("%Y-%m-%d", time.gmtime(live_day * DAY))
     fmt = lambda v: f"{v:+.3f}%" if v is not None else "n/a"
     lines = [f"Pulse thin-liquidity refusal (PULSE_LIQ_MIN_USD) since {since or 'the start of the journal'} (UTC).",
              f"Refused candidates (one per pool per 30 min): {len(refusals)} across "
@@ -515,12 +552,15 @@ def thin_liq_report(profile_dir, since=None, now=None):
                 f"{sum(1 for m in modelled if m['pool'] in fee_rates)} at the pool's own fee rate" if vals else ""),
              f"Pulse deploys, last {STARVE_DAYS} complete UTC days: "
              + ", ".join(str(days.get(d, 0)) for d in range(last_day - STARVE_DAYS + 1, last_day + 1))
-             + f"; days below {STARVE_RATIO:.0%} of the trailing-7d rate: {len(flagged)} "
-               f"(longest straight run {longest}, current run {run_now}).",
+             + f"; complete days since the gate went live ({live}) below {STARVE_RATIO:.0%} of the "
+               f"trailing-7d rate: {len(low)}, of which {len(flagged)} with thin_liquidity >= "
+               f"{STARVE_SHARE:.0%} of the day's pulse rejects (current run {run_now}, longest {longest}).",
              f"Kill rule (thin_liquidity): {verdict}: {why}.",
              f"Rule: revert after >= {THIN_MIN_MODELLED} refused candidates with a modelled outcome when the "
              f"modelled LP mean >= +{THIN_REVERT_MEAN_PCT:.2f}% and its pool-clustered CI lower bound > 0, or when "
-             f"pulse deploys stay below {STARVE_RATIO:.0%} of the trailing-7d rate for {STARVE_DAYS} straight days.",
+             f"the current run of complete UTC days since the gate went live with pulse deploys below "
+             f"{STARVE_RATIO:.0%} of the trailing-7d rate AND thin_liquidity >= {STARVE_SHARE:.0%} of that day's "
+             f"pulse pipeline rejects reaches {STARVE_DAYS}.",
              "Modelled = the pulse LP counterfactual (dlmm_lp_counterfactual.py): a 44-bin sol_bidask entry "
              "at the refusal, linear bid-ask weights, exits pump > upper+10 at 0 / SL -8% / OOR-down 5 min / "
              "30 min cap, fees 0.028% per in-range minute or the pool's own pulse fee rate (>= 60 held min).",
