@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.3](https://github.com/pgen0x/azimuth/compare/v2.34.2...v2.34.3) (2026-12-08)
+
+
+### Bug Fixes
+
+* **cards:** render every Telegram card as a valid markdown table ([#380](https://github.com/pgen0x/azimuth/issues/380)) ([92cd754](https://github.com/pgen0x/azimuth/commit/92cd754dec82306df3bcd5aa23790eb7b5f60a8b))
+
 ## [2.34.2](https://github.com/pgen0x/azimuth/compare/v2.34.1...v2.34.2) (2026-12-08)
 
 
