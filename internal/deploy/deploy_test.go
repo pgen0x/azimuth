@@ -39,6 +39,23 @@ func TestSummarizeDeploy(t *testing.T) {
 	}
 }
 
+// The pipeline's deploy card is a GFM table between its header lines and the TX
+// line. Summarize must forward it whole, starting at the unchanged marker, so the
+// table reaches Telegram intact (separator row and every row's pipes).
+func TestSummarizeDeployTableCard(t *testing.T) {
+	card := "🧪 DRY RUN DEPLOY — 12:00 UTC\nFOO-SOL PosAddr\n\n" +
+		"| Metric | Value |\n|---|---|\n| Pool | PoolAddr |\n| Position Size | 0.2989 SOL |\n\n" +
+		"TX: https://solscan.io/tx/abc\n"
+	out := "🔍 Starting\nBATCH_PICK: FOO (score 82.0) over [BAR]\n" + card
+	if !Deployed(out) {
+		t.Fatalf("Deployed(table card) = false, want true")
+	}
+	got := Summarize(out, "pulse")
+	if want := "[pulse] " + strings.TrimSpace(card); got != want {
+		t.Errorf("Summarize table card = %q, want %q", got, want)
+	}
+}
+
 func TestSummarizeReject(t *testing.T) {
 	out := "🔍 Starting\nBATCH_PICK: FOO (score 82.0) over [BAR]\nAborting deploy: fee/TVL dropped 60% since screening\n"
 	got := Summarize(out, "multiday")
