@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.4](https://github.com/pgen0x/azimuth/compare/v2.34.3...v2.34.4) (2026-12-08)
+
+
+### Bug Fixes
+
+* **tests:** keep test journals out of the checkout's memories/ ([#382](https://github.com/pgen0x/azimuth/issues/382)) ([d9afee7](https://github.com/pgen0x/azimuth/commit/d9afee7d2d506df064d50ef26c7721681c54b6d2))
+
 ## [2.34.3](https://github.com/pgen0x/azimuth/compare/v2.34.2...v2.34.3) (2026-12-08)
 
 
