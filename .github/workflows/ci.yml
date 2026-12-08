@@ -136,3 +136,13 @@ jobs:
         run: |
           (cd assets/skill/scripts && python3 -m unittest discover -p 'test_*.py')
           (cd assets/hermes/scripts && python3 -m unittest discover -p 'test_*.py')
+
+      # A test that journals without a temp profile writes into the checkout's memories/, and
+      # because the scripts dir is symlinked into the live profile, a repo-rooted write in prod
+      # silently splits journals. Fail the build if any test left a file under a memories/ dir.
+      - name: No test journal leaks
+        run: |
+          leaked=$(find . -path ./.git -prune -o -path '*/node_modules' -prune -o -path '*/memories/*' -type f -print)
+          if [ -n "$leaked" ]; then
+            echo "Tests wrote journals into the checkout (use a temp PROFILE_DIR):"; echo "$leaked"; exit 1
+          fi

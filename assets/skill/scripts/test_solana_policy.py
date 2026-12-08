@@ -756,4 +756,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    # pipeline.main() journals capacity/slot skips under PROFILE_DIR/memories. Unpatched that is
+    # the repo checkout (the scripts dir is symlinked into the profile), so synthetic rows would
+    # land beside, or in, a live profile's journals. Point the whole run at a throwaway profile.
+    with tempfile.TemporaryDirectory() as profile, patch.object(pipeline, "PROFILE_DIR", profile):
+        main()
