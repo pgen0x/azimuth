@@ -18,6 +18,7 @@ from dlmm_pool_cash_gate import negative_pool_cash
 from dlmm_signal_record import parse_signal_record, SignalRecordError, load_delivered_record
 from local_indicators import check_local_indicators
 from tz_util import local_time_str
+from dlmm_card import md_table
 from dlmm_monitor import position_live_onchain, load_soul_dlmm_params as load_exit_params
 from dlmm_weights import ranking_weight_context
 from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_reject, record_thin_liquidity_shadow
@@ -39,6 +40,35 @@ if (type(CASH_POLICY.get('version')) is not int or CASH_POLICY['version'] != 1
         or sum(CASH_POLICY[key] for key in ('native_reserve_lamports', 'entry_rent_allowance_lamports',
                                           'minimum_entry_lamports')) > 2**53-1):
     raise ValueError('Invalid native cash policy')
+
+def render_deploy_card(status_label, ts_str, verified, winner, position_address, strategy, deploy_sol,
+                       active_bin, bins_below, bins_above, active_price, timeframe, tx_hash):
+    """Deploy card: marker line, header lines, a valid GFM table, then the TX link.
+
+    The first line starts with the exact marker (`🚀 DEPLOYED` / `🧪 DRY RUN DEPLOY`):
+    internal/deploy and the agent prompt key on it. Telegram renders the table only
+    when every row sits inside it with leading and trailing pipes."""
+    head = [f"{status_label} — {ts_str}"]
+    if not verified:
+        head.append("⚠️ UNVERIFIED — not found via on-chain query after 3 retries")
+    head.append(f"{' '.join(str(winner['name']).splitlines())} {position_address}")
+    rows = [
+        ("Pool", winner["pool"]),
+        ("Strategy", strategy),
+        ("Position Size", f"{float(deploy_sol):.4f} SOL"),
+        ("Entry Bin", active_bin),
+        ("Bins Below", bins_below),
+        ("Bins Above", bins_above),
+        ("Entry Price", f"{active_price:.8f}"),
+        (f"Fee/TVL ({timeframe})", f"{winner['fee_tvl_ratio']:.2f}%"),
+        ("TVL", f"${winner['tvl']:,.0f}"),
+        ("Volatility", f"{winner['volatility']:.2f}"),
+        ("Organic Score", f"{winner['organic_score']:.1f}"),
+        ("Mcap", f"${winner['mcap']:,.0f}"),
+        ("Holders", f"{winner['holders']:,}"),
+    ]
+    return "\n".join(head + [""] + md_table(rows) + ["", f"TX: https://solscan.io/tx/{tx_hash}"]) + "\n"
+
 
 def emit_execution_receipt(report, position, signature, dry_run, verified):
     """Optional Hermes proof marker; failure must never turn a landed tx into a retry."""
@@ -2961,25 +2991,9 @@ def main():
 
     ts_str = local_time_str()
     status_label = "🧪 DRY RUN DEPLOY" if is_dry_run else "🚀 DEPLOYED"
-    verify_line = "" if verified else "⚠️ UNVERIFIED — not found via on-chain query after 3 retries\n"
-    report = f"""{status_label} — {ts_str}
-{verify_line}{' '.join(str(winner['name']).splitlines())} {position_address}
-Pool | {winner['pool']}
-Metric | Value
-Strategy | {strategy}
-Position Size | {deploy_sol} SOL
-Entry Bin | {active_bin}
-Bins Below | {bins_below}
-Bins Above | {bins_above}
-Entry Price | {active_price:.8f}
-Fee/TVL ({timeframe}) | {winner['fee_tvl_ratio']:.2f}%
-TVL | ${winner['tvl']:,.0f}
-Volatility | {winner['volatility']:.2f}
-Organic Score | {winner['organic_score']:.0f}
-Mcap | ${winner['mcap']:,.0f}
-Holders | {winner['holders']:,}
-TX | https://solscan.io/tx/{tx_hash}
-"""
+    report = render_deploy_card(status_label, ts_str, verified, winner, position_address, strategy,
+                                deploy_sol, active_bin, bins_below, bins_above, active_price, timeframe,
+                                tx_hash)
     print(report)
     # Guard renders its own status, then copies these exact pipeline values.
     emit_execution_receipt("\n".join(report.splitlines()[1:]), position_address, tx_hash, is_dry_run, verified)

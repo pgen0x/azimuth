@@ -28,6 +28,7 @@ import time
 import urllib.request
 
 from local_indicators import check_local_indicators
+from dlmm_card import md_table
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
@@ -1773,7 +1774,7 @@ def render_card(rows):
     if not rows:
         lines.append("\nNo active positions. Bot is idle.")
     for r in rows:
-        pnl = f"{r['pnl_pct']:+.1f}%" if r["pnl_pct"] is not None else "n/a"
+        pnl = f"{r['pnl_pct']:+.2f}%" if r["pnl_pct"] is not None else "n/a"
         if r.get("pnl_usd") is not None:
             pnl += f" (${r['pnl_usd']:+.2f})"
         val = r["value_weth"]
@@ -1798,8 +1799,8 @@ def render_card(rows):
         else:
             age = f"{age_min:.0f}m"
         rng = "🟢 In Range" if r["in_range"] else f"🔴 OOR {r['oor_min']:.0f}m"
-        m5 = f"{r['m5']:+.1f}%" if r["m5"] is not None else "n/a"
-        h1 = f"{r['h1']:+.1f}%" if r["h1"] is not None else "n/a"
+        m5 = f"{r['m5']:+.2f}%" if r["m5"] is not None else "n/a"
+        h1 = f"{r['h1']:+.2f}%" if r["h1"] is not None else "n/a"
         # Only ⚠️ bullets are printed — a healthy position shows just the table
         # and the summary line, matching the Solana card's compact layout.
         warnings = []
@@ -1816,14 +1817,12 @@ def render_card(rows):
             f"### {r.get('pair') or 'Position #' + r['tokenId']}",
             (f"`{r['pool']}`" if r.get("pool") else "`?`") + f" · #{r['tokenId']}",
             "",
-            "| Metric | Value |",
-            "|--------|-------|",
-            f"| PnL | {pnl} · peak {r['peak_pct']:+.1f}% |",
-            f"| Value | {val_s} / {ent_s} {qsym}{usd_s} |",
-            f"| Range | {rng} · age {age} |",
-            f"| Price 5m/1h | {m5} / {h1} |",
-        ] + [f"- {w}" for w in warnings] + [
-            "",
+        ] + md_table([
+            ("PnL", f"{pnl} · peak {r['peak_pct']:+.2f}%"),
+            ("Value", f"{val_s} / {ent_s} {qsym}{usd_s}"),
+            ("Range", f"{rng} · age {age}"),
+            ("Price 5m/1h", f"{m5} / {h1}"),
+        ]) + [""] + [f"- {w}" for w in warnings] + ([""] if warnings else []) + [
             f"→ {r['decision']}: {r['reason']}",
         ]
     return "\n".join(lines)

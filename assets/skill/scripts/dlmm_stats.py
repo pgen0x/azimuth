@@ -147,7 +147,7 @@ def build_card(hours):
     lines = [
         f"📊 DLMM Scoreboard — last {hours}h · {ts_str}",
         "| Metric | Value |",
-        "|--------|-------|",
+        "|---|---|",
         f"| Closes / unreconciled | {len(closes)} / {len(closes) - len(reconciled)} (unreconciled excluded from PnL/win rate) |",
         (f"| Reconciled LP closes | {len(reconciled)} ({len(wins)}W/{len(losses)}L · {win_rate:.0f}% win) |"
          if reconciled else "| Reconciled LP closes | Unmeasured |"),
@@ -185,14 +185,14 @@ def build_card(hours):
             # Groups are disjoint in accounting; count each shared refund once.
             cash = sum(g["cash_with_matched_refunds_sol"] for g in groups)
             roots = {root for g in groups for root in g["root_chain_ids"]}
-            lines.append(f"| Settled root cash + matched refunds (subset) | {cash:+.9f} SOL · {len(roots)} roots |")
+            lines.append(f"| Settled root cash + matched refunds (subset) | {cash:+.4f} SOL · {len(roots)} roots |")
         else:
             lines.append("| Settled root cash + matched refunds (subset) | Unmeasured: no complete matched groups in window |")
         lines.append("| Cash basis | Whole root lifetimes inside window; includes network/cleanup fees; excludes open, carry-in and unmatched roots. Overlaps LP PnL; do not add. Not wallet-wide profit or win rate. |")
         nav = accounting.get("nav_sol")
         change = accounting.get("flow_adjusted_wealth_change_sol")
-        lines.append(f"| Marked wallet NAV | {nav:.6f} SOL |" if nav is not None else "| Marked wallet NAV | Unmeasured: missing/stale asset marks |")
-        lines.append(f"| Wealth change since first valid NAV mark (external flows removed) | {change:+.6f} SOL |" if change is not None else "| Flow-adjusted wealth change | Unmeasured: wallet coverage/classification incomplete |")
+        lines.append(f"| Marked wallet NAV | {nav:.4f} SOL |" if nav is not None else "| Marked wallet NAV | Unmeasured: missing/stale asset marks |")
+        lines.append(f"| Wealth change since first valid NAV mark (external flows removed) | {change:+.4f} SOL |" if change is not None else "| Flow-adjusted wealth change | Unmeasured: wallet coverage/classification incomplete |")
         lines.append("| NAV basis | Native SOL + SPL liquidation quotes + LP marks + refundable rent; not a realized return |")
     except Exception:
         lines.append("| Wallet cash / NAV | Unavailable: accounting evidence could not be read |")

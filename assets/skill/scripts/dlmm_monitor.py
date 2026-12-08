@@ -13,6 +13,7 @@ from decimal import Decimal
 from local_indicators import check_local_indicators
 from tz_util import local_date_str, local_time_str
 import dlmm_exit_profile as exit_profile
+from dlmm_card import md_table
 
 # main() rebinds p1_pos per position (exit_profile.is_p1). This module default keeps the
 # legacy rule chain for any code that runs a slice of main() outside it.
@@ -787,6 +788,40 @@ def maybe_blacklist_rug(meta, pnl_pct, rug_event=None, live_liquidity_usd=None,
             dev_days = DEV_BLOCKLIST_TTL_SEC / 86400
             print(f"⛔ RUG BLACKLIST: deployer {dev[:8]}… blocked for {dev_days:.0f}d "
                   f"({offenses} distinct mints; {reason})")
+
+def format_hold(minutes):
+    """'42m' or '1h05m'; None or a negative age (clock skew) reads as unknown."""
+    try:
+        minutes = float(minutes)
+    except (TypeError, ValueError):
+        return "unknown"
+    if minutes < 0 or minutes != minutes:
+        return "unknown"
+    hours, mins = divmod(int(minutes), 60)
+    return f"{hours}h{mins:02d}m" if hours else f"{minutes:.0f}m"
+
+
+def render_close_card(status_label, ts_str, pair, pos_addr, close_reason, entry_price, exit_price,
+                      pnl_pct, mark_sol, age_minutes, settlement_notes, tx_hash):
+    """Close card: header lines, then a valid GFM table, then the TX link on its own line.
+
+    Telegram renders the table only when every row sits inside it with leading and
+    trailing pipes, so settlement notes are rows, not appended **bold** lines.
+    settlement_notes is a list of (label, text); empty means no swap was queued."""
+    rows = [
+        ("Exit Reason", close_reason),
+        ("Entry Price", f"{entry_price:.8f}"),
+        ("Exit Price", f"{exit_price:.8f}"),
+        ("Pre-close LP mark", f"{pnl_pct:+.2f}% ({mark_sol:+.4f} SOL), estimate before close/swap, "
+                              "not settled cash"),
+        ("Hold", format_hold(age_minutes)),
+    ]
+    rows += list(settlement_notes) or [("SOL settlement", "no token swap queued")]
+    tx_line = (f"TX: https://solscan.io/tx/{tx_hash}" if tx_hash
+               else "TX: (confirmed on-chain; executor timed out before returning the hash)")
+    return "\n".join([f"{status_label} — {ts_str}", f"{pair} {pos_addr}", ""]
+                     + md_table(rows) + ["", tx_line])
+
 
 def send_event_alert(text):
     """Persist operator alerts; network delivery must not delay settlement."""
@@ -2010,14 +2045,12 @@ def render_status_report(report_rows, sol_price_usd, trailing_trigger_pct, min_f
             f"### {r['pair']} ({r['mode']})",
             f"`{r['position']}`",
             "",
-            "| Metric | Value |",
-            "|--------|-------|",
-            f"| PnL | {r['pnl_pct']:+.2f}%{pnl_usd_str} · peak {r['peak_pnl']:+.2f}% |",
-            f"| Range | {range_str} · age {age_str} |",
-            f"| Fee/TVL 24h | {fee_yield_text} · unclaimed {r['unclaimed_fees_sol']:.4f} SOL{fees_usd_str} |",
-            f"| Size | {size_str} SOL @ {r['entry_price']:.8f} → {r['pool_price']:.8f} |",
-        ] + [f"- {b}" for b in warnings] + [
-            "",
+        ] + md_table([
+            ("PnL", f"{r['pnl_pct']:+.2f}%{pnl_usd_str} · peak {r['peak_pnl']:+.2f}%"),
+            ("Range", f"{range_str} · age {age_str}"),
+            ("Fee/TVL 24h", f"{fee_yield_text} · unclaimed {r['unclaimed_fees_sol']:.4f} SOL{fees_usd_str}"),
+            ("Size", f"{size_str} SOL @ {r['entry_price']:.8f} → {r['pool_price']:.8f}"),
+        ]) + [""] + [f"- {b}" for b in warnings] + ([""] if warnings else []) + [
             f"→ {summary}",
         ]
     return "\n".join(lines)
@@ -3638,9 +3671,9 @@ def main():
 
                 base_mint = meta.get("base_mint")
                 skip_swap = (strategy == "single_sided_reseed")
-                swap_report = ""
+                settlement_notes = []
                 if base_mint and base_mint != SOL_MINT and not skip_swap:
-                    swap_report = "\n**SOL settlement**: queued; not yet verified."
+                    settlement_notes.append(("SOL settlement", "queued; not yet verified."))
                     print("SOL settlement queued; continuing position risk checks.")
                 elif skip_swap:
                     # In reseed strategy, redeploy token balance at new lower price bins
@@ -3667,7 +3700,9 @@ def main():
                             if dep_res and dep_res.get("success"):
                                 new_pos = dep_res.get("position")
                                 new_tx = dep_res.get("txHash")
-                                swap_report = f"\n**Re-seeded**: Redeployed {amount_x:.4f} base tokens into new LP position {new_pos} at active bin {active_bin}."
+                                reseed_note = (f"Redeployed {amount_x:.4f} base tokens into new LP position "
+                                               f"{new_pos} at active bin {active_bin}.")
+                                settlement_notes = [("Re-seeded", reseed_note)]
                                 tracking_data = {
                                     "pool": pool,
                                     "pair": pair,
@@ -3765,7 +3800,9 @@ def main():
                         if not is_dry_run_stored:
                             run_command(f"redis-cli set \"sol:dlmm:position:{new_pos}\" '{json.dumps(tracking_data)}'")
                             run_command(f"redis-cli sadd \"sol:dlmm:active_positions\" \"{new_pos}\"")
-                        swap_report += f"\n**Rebalanced**: re-centered {size_sol} SOL at the current price (re-center #{rebalances_24h + 1}/{rebalance_cap} in 24h). New position: {new_pos}"
+                        rebalance_note = (f"re-centered {size_sol} SOL at the current price (re-center "
+                                          f"#{rebalances_24h + 1}/{rebalance_cap} in 24h). New position: {new_pos}")
+                        settlement_notes.append(("Rebalanced", rebalance_note))
                         print(f"♻️ {mode_cd} rebalance deployed: {new_pos}")
                     else:
                         print(f"⚠️ {mode_cd} rebalance not confirmed: {dep_err or (dep_res or {}).get('error')} — no blind retry; on-chain adoption will reconcile any landed position")
@@ -3776,21 +3813,13 @@ def main():
                 is_dry = close_res.get("dryRun") or close_res.get("dry_run") == True
                 status_label = "🧪 DRY RUN CLOSE" if is_dry else "🚨 POSITION CLOSED"
                 # A chain-verified close (executor timed out, tx landed anyway)
-                # has no hash to link — say so instead of printing a dead link.
-                tx_line = (f"TX | https://solscan.io/tx/{txs[0]}" if txs
-                           else "TX | (confirmed on-chain — executor timed out before returning the hash)")
-                report = f"""{status_label} — {ts_str}
-{pair} {pos_addr}
-Exit Reason | {close_reason}
-Metric | Value
-Entry Price | {entry_price:.8f}
-Exit Price | {active_price:.8f}
-Pre-close LP mark | {pnl_pct:+.2f}% ({realized_sol:+.4f} SOL) — estimate before close/swap, not settled cash{swap_report}
-{tx_line}
-"""
+                # has no hash to link; the card says so instead of printing a dead link.
+                report = render_close_card(
+                    status_label, ts_str, pair, pos_addr, close_reason, entry_price, active_price,
+                    pnl_pct, realized_sol, age_minutes, settlement_notes, txs[0] if txs else None)
                 print(report)
                 # Instant operator alert — the close (with any rebalance/compound
-                # detail in swap_report) is the event worth interrupting for; the
+                # detail in settlement_notes) is the event worth interrupting for; the
                 # cron report card only summarizes state between events.
                 send_event_alert(report)
             else:

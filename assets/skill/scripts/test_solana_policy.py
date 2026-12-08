@@ -731,7 +731,7 @@ def main():
             ]}) as accounting:
         card = stats.build_card(24)
         accounting.assert_called_once_with(stats.PROFILE_DIR, 100_000)
-        assert "-0.002000000 SOL · 4 roots" in card
+        assert "-0.0020 SOL · 4 roots" in card
         assert "Reconciled LP closes | 1 (1W/0L" in card  # LP positive can coexist with negative cash.
         assert "Closes / unreconciled | 2 / 1" in card
         assert "Reconciled journal LP PnL | +0.2000 SOL" in card
@@ -742,12 +742,12 @@ def main():
         accounting.return_value = {"rent_refund_groups": []}
         unknown = stats.build_card(24)
         assert "Unmeasured: no complete matched groups" in unknown
-        assert "+0.000000000 SOL" not in unknown
+        assert "+0.0000 SOL · " not in unknown
         accounting.return_value = {"rent_refund_groups": [
             {"first_activity": 20_000, "last_activity": 90_000,
              "root_chain_ids": ["zero"], "cash_with_matched_refunds_sol": 0},
         ]}
-        assert "+0.000000000 SOL · 1 roots" in stats.build_card(24)
+        assert "+0.0000 SOL · 1 roots" in stats.build_card(24)
         accounting.side_effect = OSError("unreadable facts")
         assert "Wallet cash / NAV | Unavailable" in stats.build_card(24)
     assert "+0.2000 / +0.3000 / -0.1000 SOL" in card
