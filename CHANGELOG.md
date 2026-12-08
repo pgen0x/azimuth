@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.2](https://github.com/pgen0x/azimuth/compare/v2.34.1...v2.34.2) (2026-12-08)
+
+
+### Bug Fixes
+
+* **pipeline:** journal a canonical gate for every candidate drop path ([#377](https://github.com/pgen0x/azimuth/issues/377)) ([a94f866](https://github.com/pgen0x/azimuth/commit/a94f8664dbf8c6370f3358d842f74a1c57aff79e))
+* **stats:** judge the thin-liquidity starvation leg on the current run since go-live ([#378](https://github.com/pgen0x/azimuth/issues/378)) ([5da2aae](https://github.com/pgen0x/azimuth/commit/5da2aaef05b5d19e1ec97b4f71ab814005469627))
+
 ## [2.34.1](https://github.com/pgen0x/azimuth/compare/v2.34.0...v2.34.1) (2026-12-05)
 
 
