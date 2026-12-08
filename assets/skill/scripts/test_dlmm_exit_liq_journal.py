@@ -119,9 +119,13 @@ class ExitLiquidityJournalTests(unittest.TestCase):
         code, out = self.run_single_signal_abort(candidate(), DEEP, other_reason='dumping -9.00% in last 5m')
         self.assertEqual(code, 0)
         self.assertIn('live gate rejected: dumping', out)
-        self.assertEqual(self.rows(), [])
+        # Since unrecorded-reject-paths: journaled as the generic live gate, as in the batch
+        # pick loop, never as the exit floor and without the floor's liquidity evidence.
+        rows = self.rows()
+        self.assertEqual([r['gate'] for r in rows], ['live_gate'])
+        self.assertNotIn('dexscreener_liquidity_usd', rows[0])
         self.assertEqual(self.run_single_signal_abort(candidate(), DEEP)[0], None)
-        self.assertEqual(self.rows(), [])
+        self.assertEqual(len(self.rows()), 1)   # a pass writes nothing
 
     def test_above_the_exit_floor_but_thin_is_labelled_thin_liquidity_not_the_floor(self):
         # The exit-floor label must not swallow #363's refusal, and vice versa.

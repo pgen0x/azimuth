@@ -691,6 +691,20 @@ def max_ticket_sol():
     return resolve_ticket_cap()[0]
 
 
+def record_signalled_reject(profile_dir, cli, mode, gate, candidate=None, extra=None):
+    """record_pipeline_reject for a drop outside the per-candidate loop: the picked winner, or
+    (with no candidate given) the one signalled record of a --from-pool / --from-signal run. A
+    --from-batch run without a winner is skipped: its candidates are recorded where each is
+    dropped. Logging only: it never changes the decision that follows."""
+    if candidate is None:
+        records = cli_signal_records(cli) if cli is not None else None
+        candidate = records if isinstance(records, dict) else None
+    if not isinstance(candidate, dict):
+        return False
+    return record_pipeline_reject(profile_dir, mode, gate, candidate.get("pool"), candidate.get("base_mint"),
+                                  candidate.get("sol_is_x"), candidate.get("name"), extra=extra)
+
+
 def cli_signal_records(cli):
     """The candidate record(s) an entry run was handed: --from-signal (also what
     --from-pool resolves to) or --from-batch. None when absent or unparseable."""
@@ -1846,6 +1860,7 @@ def main():
     if not cli.analyze_only:
         active_count = get_active_positions_count_for_mode(mode)
         if active_count >= max_positions:
+            record_signalled_reject(PROFILE_DIR, cli, mode, "slots_full")
             print(f"Aborting: Max {mode} positions reached ({active_count}/{max_positions})")
             api_count = None
             if isinstance(api_positions, set):
@@ -1979,6 +1994,7 @@ def main():
         if getattr(cli, "audit", False):
             verdict, reason = run_entry_audit(signal_record.get("base_mint"))
             if verdict == "FAIL":
+                record_signalled_reject(PROFILE_DIR, cli, mode, "audit_token", signal_record)
                 print(f"❌ REJECT audit_token: {reason}")
                 sys.exit(0)
             if verdict == "PASS":
@@ -2517,6 +2533,7 @@ def main():
         original_deploy = deploy_sol
         deploy_sol, risk_multiplier = risk_scaled_ticket(deploy_sol, winner.get("score"), mode)
         if deploy_sol == 0:
+            record_signalled_reject(PROFILE_DIR, cli, mode, "risk_ticket_min", winner)
             print("Aborting: risk-scaled ticket below minimum; no size increase")
             sys.exit(0)
         if risk_multiplier < 1.0:
@@ -2550,6 +2567,7 @@ def main():
         preset = params.get("INDICATORS_PRESET", "supertrend_or_rsi")
         confirmed = check_local_indicators(winner["pool"], winner["base_mint"], "entry", preset, timeframe)
         if confirmed is False:
+            record_signalled_reject(PROFILE_DIR, cli, mode, "entry_timing", winner)
             print(f"Aborting deploy: entry timing check ({preset}) rejected for base token {winner['base_symbol']}.")
             sys.exit(0)
         elif confirmed is None:
@@ -2559,16 +2577,17 @@ def main():
     # Batch auto-picks already passed this gate inside the runner-up loop.
     # All other picks use the same source/thresholds before any entry swap.
     if not winner.get("base_mint"):
+        record_signalled_reject(PROFILE_DIR, cli, mode, "no_base_mint", winner)
         print(f"Aborting deploy: {winner['name']} has no base_mint resolved — cannot guarantee auto-swap on exit.")
         sys.exit(1)
     if not batch_mode or cli.pool:
         rejection = predeploy_live_gate_reject(winner, deploy_sol, timeframe)
         if rejection:
             evidence = exit_liquidity_reject_evidence(winner)
-            if evidence is not None:
-                record_pipeline_reject(PROFILE_DIR, mode, "exit_liquidity_floor", winner.get("pool"),
-                                       winner.get("base_mint"), winner.get("sol_is_x"), winner.get("name"),
-                                       extra=evidence)
+            # Same labels as the batch pick loop: the exit floor when that is what fired,
+            # else the generic live gate (momentum, fee/TVL freshness, impact...).
+            record_signalled_reject(PROFILE_DIR, cli, mode, "exit_liquidity_floor" if evidence is not None else "live_gate",
+                                    winner, extra=evidence)
             print(f"Aborting deploy: live gate rejected: {rejection}")
             sys.exit(0)
         thin = thin_liquidity_evidence(winner, mode)
