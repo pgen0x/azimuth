@@ -48,6 +48,19 @@ HOLDS_PATH = os.path.join(MEMORIES, "ai_holds.jsonl")
 WEIGHTS_PATH = os.path.join(MEMORIES, "signal_weights.json")
 SOUL_PATH = os.path.join(PROFILE, "SOUL.md")
 
+
+def redis_auth_from_profile():
+    """The cron runs without the monitor loop's env: give redis-cli the profile's REDISCLI_AUTH
+    (the skill's dlmm_redis_env helper). Outside an installed profile it is a no-op."""
+    scripts = os.path.join(PROFILE, "skills", "solana-dlmm", "scripts")
+    if scripts not in sys.path:
+        sys.path.append(scripts)
+    try:
+        from dlmm_redis_env import ensure_redis_auth
+    except ImportError:
+        return
+    ensure_redis_auth(PROFILE)
+
 WINDOW_DAYS = 7
 # Below this a win rate is a coin flip dressed as a statistic.
 MIN_MODE_SAMPLES = 15
@@ -368,6 +381,7 @@ def section_gates():
     # Live blocklist stock against its cap. This is the number that starves the
     # venue on a delay: a TTL bounds each entry's age, the cap bounds the set.
     print("")
+    redis_auth_from_profile()
     for pattern, cap_env, cap_default, label in (
         ("sol:dlmm:blocklist:dev:*", "DEV_BLOCKLIST_MAX", 12, "dev blocklist"),
         ("sol:dlmm:blocklist:mint:*", "MINT_BLACKLIST_MAX", 20, "rug mint blacklist"),

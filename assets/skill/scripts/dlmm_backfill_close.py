@@ -131,6 +131,8 @@ def main(argv=None):
               f"Pass --profile-dir explicitly (a symlinked scripts/ dir breaks "
               f"the default derivation).")
         return 2
+    from dlmm_redis_env import ensure_redis_auth
+    ensure_redis_auth(profile_dir)  # redis-cli children authenticate when run by hand
 
     try:
         closed_at = datetime.datetime.fromisoformat(args.closed_at)

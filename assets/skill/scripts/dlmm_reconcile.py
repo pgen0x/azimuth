@@ -30,6 +30,8 @@ CALENDAR_API = "https://portfolio.datapi.meteora.ag/chart/calendar"
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 
 
 def get_wallet_address():

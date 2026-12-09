@@ -184,6 +184,8 @@ SOL_MINT = "So11111111111111111111111111111111111111112"
 # path rewrite needed.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 EXECUTOR_PATH = os.path.join(SCRIPT_DIR, "dlmm_executor.js")
 
 def load_soul_dlmm_params(mode="multiday"):

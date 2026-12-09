@@ -32,6 +32,8 @@ from dlmm_card import md_table
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 # (protocol, executor path) pairs, monitored in order. v4 rides the same tick
 # only when its script is deployed — an absent file is pre-Phase-7, not an
 # error. v3 state keys stay bare tokenIds (the live state file predates v4);

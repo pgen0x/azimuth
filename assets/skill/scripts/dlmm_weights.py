@@ -52,6 +52,8 @@ from dlmm_realized import load_realized
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 CLOSES_PATH = os.path.join(PROFILE_DIR, "memories", "dlmm_closes.jsonl")
 WEIGHTS_PATH = os.path.join(PROFILE_DIR, "memories", "signal_weights.json")
 REDIS_WEIGHTS_KEY = "sol:dlmm:signal_weights"
