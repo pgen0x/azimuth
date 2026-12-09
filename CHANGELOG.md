@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.6](https://github.com/pgen0x/azimuth/compare/v2.34.5...v2.34.6) (2026-12-09)
+
+
+### Bug Fixes
+
+* **redis:** authenticate redis-cli calls run outside the monitor loop ([#386](https://github.com/pgen0x/azimuth/issues/386)) ([f0bee32](https://github.com/pgen0x/azimuth/commit/f0bee320b5a6536e74af22018e42f6e82c898d92))
+
 ## [2.34.5](https://github.com/pgen0x/azimuth/compare/v2.34.4...v2.34.5) (2026-12-09)
 
 
