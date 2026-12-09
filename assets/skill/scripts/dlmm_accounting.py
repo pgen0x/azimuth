@@ -21,6 +21,8 @@ from dlmm_cash_sign import nonpositive_cash_upper_bounds, cash_sign_upper_bound
 
 SCRIPT_DIR = Path(os.path.abspath(__file__)).parent
 PROFILE_DIR = SCRIPT_DIR.parent.parent.parent
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 
 
 def iter_rows(path):

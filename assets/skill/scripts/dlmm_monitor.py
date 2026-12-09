@@ -26,6 +26,8 @@ METEORA_PORTFOLIO_API = "https://dlmm.datapi.meteora.ag/portfolio/open"
 # path rewrite needed.
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 
 # Every executor child inherits a bounded V8 heap (see dlmm_node_env).
 from dlmm_node_env import EXECUTOR_HEAP_MB, cap_node_heap  # noqa: E402

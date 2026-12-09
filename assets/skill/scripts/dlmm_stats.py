@@ -40,13 +40,17 @@ from tz_util import local_time_str
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
+from dlmm_redis_env import ensure_redis_auth  # noqa: E402
+ensure_redis_auth(PROFILE_DIR)  # redis-cli children authenticate even outside the monitor loop
 
 
 def redis_scard(key):
     try:
-        out = subprocess.run(["redis-cli", "scard", key], capture_output=True,
-                             text=True, timeout=5).stdout.strip()
-        return int(out) if out.isdigit() else None
+        # -e: an error reply (NOAUTH, WRONGTYPE) exits non-zero instead of printing as data.
+        res = subprocess.run(["redis-cli", "-e", "scard", key], capture_output=True,
+                             text=True, timeout=5)
+        out = res.stdout.strip()
+        return int(out) if res.returncode == 0 and out.isdigit() else None
     except Exception:
         return None  # unreadable is unknown, never an empty set
 
