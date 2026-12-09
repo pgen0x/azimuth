@@ -1,15 +1,20 @@
 #!/usr/bin/env python3
 """DLMM fast-cycle scoreboard — a portfolio card for this bot.
 
-Computes the headline throughput metrics (positions/24h, avg hold, realized
-profit, volume churned) plus the ones that actually decide
-whether the fast-cycle rules earn: fees vs principal change, win rate, per-mode
-breakdown, and rebalance-chain PnL per pool (the circuit-breaker's view).
+The daily card is what an operator reads on a phone: closes and win rate, LP and
+wallet-cash PnL, fees, avg hold, open positions, and (with DLMM_BASELINE_SOL) total
+assets against a baseline. The --flag reports below hold the research detail.
+
+Baseline row (Hermes profile env, values never live in this repo):
+  DLMM_BASELINE_SOL            total assets (known_asset_subtotal_sol) at the baseline
+  DLMM_BASELINE_FLOW_LAMPORTS  optional: that NAV row's external_flow_lamports; when set,
+                               deposits/withdrawals since the baseline are netted out
 
 Sources (all ground truth, no LLM):
   * memories/dlmm_realized.jsonl — per-position LP flows, filtered by close time
   * memories/dlmm_closes.jsonl — per-close hold times, modes, reasons
-  * Redis                   — open positions, rebalance counters + PnL tallies
+  * memories/dlmm_nav.jsonl — total assets for the optional baseline row
+  * Redis                   — open positions
 
 Usage:
   python3 dlmm_stats.py [--hours 24] [--send]
@@ -30,38 +35,20 @@ import sys
 import time
 
 from dlmm_realized import apply_realized, load_realized
-from dlmm_accounting import report as accounting_report
+from dlmm_card import md_table
 from tz_util import local_time_str
 
 SCRIPT_DIR = os.path.dirname(os.path.abspath(__file__))
 PROFILE_DIR = os.path.dirname(os.path.dirname(os.path.dirname(SCRIPT_DIR)))
 
 
-def redis_get(key):
-    try:
-        out = subprocess.run(["redis-cli", "get", key], capture_output=True,
-                             text=True, timeout=5).stdout.strip()
-        return None if out in ("", "(nil)") else out
-    except Exception:
-        return None
-
-
-def redis_keys(pattern):
-    try:
-        out = subprocess.run(["redis-cli", "keys", pattern], capture_output=True,
-                             text=True, timeout=5).stdout.strip()
-        return [k for k in out.splitlines() if k]
-    except Exception:
-        return []
-
-
 def redis_scard(key):
     try:
         out = subprocess.run(["redis-cli", "scard", key], capture_output=True,
                              text=True, timeout=5).stdout.strip()
-        return int(out) if out.isdigit() else 0
+        return int(out) if out.isdigit() else None
     except Exception:
-        return 0
+        return None  # unreadable is unknown, never an empty set
 
 
 def load_closes(cutoff_ts):
@@ -97,7 +84,51 @@ def fmt_hold(minutes):
     return f"{minutes / 60:.1f}h"
 
 
+NAV_MAX_AGE_H = 6
+
+
+def baseline_row(now):
+    """("Total assets vs baseline", text), or None when DLMM_BASELINE_SOL is unset.
+
+    Reads the newest usable dlmm_nav.jsonl row (the drawdown guard's own filter: complete wallet
+    history, LP marks, no snapshot straddling a tx) and compares known_asset_subtotal_sol, never
+    nav_sol, which one unquotable dust token nulls. With DLMM_BASELINE_FLOW_LAMPORTS (the row's
+    external_flow_lamports when the baseline was taken) deposits/withdrawals since are removed."""
+    raw = os.environ.get("DLMM_BASELINE_SOL", "").strip()
+    if not raw:
+        return None
+    label = "Total assets vs baseline"
+    try:
+        baseline = float(raw)
+    except ValueError:
+        return label, "unknown (DLMM_BASELINE_SOL is not a number)"
+    from dlmm_risk_guard import _tail_rows, acceptable
+    for row in reversed(_tail_rows(os.path.join(PROFILE_DIR, "memories", "dlmm_nav.jsonl"))):
+        got = acceptable(row, now)
+        if got:
+            break
+    else:
+        return label, "unknown (no usable NAV row)"
+    equity, flow_sol = got
+    age_h = (now - float(row["ts"])) / 3600
+    if age_h > NAV_MAX_AGE_H:
+        return label, f"unknown (newest NAV row {age_h:.0f}h old)"
+    flow_raw = os.environ.get("DLMM_BASELINE_FLOW_LAMPORTS", "").strip()
+    try:
+        flow_delta = flow_sol - int(flow_raw) / 1e9 if flow_raw else None
+    except ValueError:
+        flow_delta = None
+    if flow_delta is None:
+        return label, f"{equity - baseline:+.4f} SOL ({equity:.4f} now, not flow-adjusted)"
+    return label, f"{equity - baseline - flow_delta:+.4f} SOL ({equity:.4f} now, net of {flow_delta:+.4f} deposits)"
+
+
 def build_card(hours):
+    """The daily phone card: a title, a blank line, then one valid two-column table.
+
+    Telegram renders a table only as its own block; a title line glued to it folds the whole
+    table into one paragraph. Research detail (per-mode splits, root cash, NAV basis) lives in
+    the --flag reports, not here."""
     now = time.time()
     cutoff = now - hours * 3600
     closes = load_closes(cutoff)
@@ -107,112 +138,42 @@ def build_card(hours):
     # recent lastClosedAt does not put every deposit in that pool in this window.
     flows = [r for r in load_realized(os.path.join(PROFILE_DIR, "memories", "dlmm_realized.jsonl")).values()
              if cutoff <= f(r.get("closed_at")) <= now]
-    api_pnl = sum(f(r.get("realized_sol")) for r in flows)
-    api_fee = sum(f(r.get("fee_sol")) for r in flows)
-    api_dep = sum(f(r.get("deposit_sol")) for r in flows)
 
     # Unreconciled exit marks are observations, not settled LP outcomes.
     reconciled = [c for c in closes if c.get("pnl_basis") == "realized"]
     wins = [c for c in reconciled if f(c.get("pnl_sol")) > 0]
-    losses = [c for c in reconciled if f(c.get("pnl_sol")) <= 0]
-    realized = sum(f(c.get("pnl_sol")) for c in reconciled)
     holds = [f(c.get("age_min")) for c in closes if c.get("age_min") is not None]
-    avg_hold = sum(holds) / len(holds) if holds else None
-    win_rate = 100.0 * len(wins) / len(reconciled) if reconciled else 0.0
+    pending = len(closes) - len(reconciled)
 
-    by_mode = {}
-    for c in reconciled:
-        m = c.get("mode") or "unknown"
-        d = by_mode.setdefault(m, {"n": 0, "w": 0, "pnl": 0.0, "holds": []})
-        d["n"] += 1
-        d["w"] += 1 if f(c.get("pnl_sol")) > 0 else 0
-        d["pnl"] += f(c.get("pnl_sol"))
-        if c.get("age_min") is not None:
-            d["holds"].append(f(c.get("age_min")))
-
-    # Rebalance chains: one line per pool that re-centered recently (the count
-    # key's 24h rolling TTL bounds this view regardless of --hours).
-    chains = []
-    for key in redis_keys("sol:dlmm:rebalance_count:*"):
-        pool = key.rsplit(":", 1)[-1]
-        cnt = redis_get(key)
-        pnl = redis_get(f"sol:dlmm:rebalance_pnl:{pool}")
-        chains.append((pool, int(cnt) if cnt and cnt.isdigit() else 0,
-                       float(pnl) if pnl else 0.0))
-    chains.sort(key=lambda c: c[2])
-
+    if reconciled:
+        closes_text = (f"{len(reconciled)} ({len(wins)}W/{len(reconciled) - len(wins)}L · "
+                       f"{100.0 * len(wins) / len(reconciled):.0f}% win)")
+        lp_text = f"{sum(f(c.get('pnl_sol')) for c in reconciled):+.4f} SOL"
+    else:
+        closes_text, lp_text = "0", "n/a"
+    if pending:
+        closes_text += f" + {pending} not yet reconciled"
+    # Wallet-cash basis: close SOL + what the settlement swap actually paid. Only linked rows count.
+    cashed = [c for c in reconciled if c.get("cash_basis") == "wallet" and c.get("cash_realized_sol") is not None]
+    cash_text = (f"{sum(f(c.get('cash_realized_sol')) for c in cashed):+.4f} SOL "
+                 f"({len(cashed)}/{len(reconciled)} closes measured)" if cashed
+                 else f"unmeasured (0/{len(reconciled)} closes measured)")
     open_positions = redis_scard("sol:dlmm:active_positions")
 
-    ts_str = local_time_str("%d %b %H:%M %Z")
-    lines = [
-        f"📊 DLMM Scoreboard — last {hours}h · {ts_str}",
-        "| Metric | Value |",
-        "|---|---|",
-        f"| Closes / unreconciled | {len(closes)} / {len(closes) - len(reconciled)} (unreconciled excluded from PnL/win rate) |",
-        (f"| Reconciled LP closes | {len(reconciled)} ({len(wins)}W/{len(losses)}L · {win_rate:.0f}% win) |"
-         if reconciled else "| Reconciled LP closes | Unmeasured |"),
-        f"| Avg hold | {fmt_hold(avg_hold)} |",
-        (f"| Reconciled journal LP PnL | {realized:+.4f} SOL |"
-         if reconciled else "| Reconciled journal LP PnL | Unmeasured |"),
+    rows = [
+        ("Closes", closes_text),
+        ("LP PnL", lp_text),
+        ("Wallet cash PnL", cash_text),
+        ("Fees earned", f"{sum(f(r.get('fee_sol')) for r in flows):+.4f} SOL" if flows else "n/a"),
+        ("Avg hold", fmt_hold(sum(holds) / len(holds) if holds else None)),
+        ("Open positions", "unknown" if open_positions is None else str(open_positions)),
     ]
-    # Same closes, wallet-cash basis: close SOL + the settlement swap's actual
-    # proceeds. Only fully linked rows count; the rest are unmeasured, not 0.
-    cashed = [c for c in reconciled if c.get("cash_basis") == "wallet"
-              and c.get("cash_realized_sol") is not None]
-    if cashed:
-        cash_pnl = sum(f(c.get("cash_realized_sol")) for c in cashed)
-        lp_same = sum(f(c.get("pnl_sol")) for c in cashed)
-        gap = sum(f(c.get("swap_gap_sol")) for c in cashed)
-        lines.append(f"| Wallet cash PnL (swap proceeds) | {cash_pnl:+.4f} SOL over {len(cashed)}/"
-                     f"{len(reconciled)} reconciled closes (LP PnL on same closes {lp_same:+.4f}; "
-                     f"swap gap {gap:+.4f}) |")
-    else:
-        lines.append(f"| Wallet cash PnL (swap proceeds) | Unmeasured: 0/{len(reconciled)} reconciled "
-                     "closes linked to their swap (run dlmm_realized.py --cash) |")
-    if flows:
-        lines += [
-            f"| Cached LP PnL / fees / principal change | {api_pnl:+.4f} / {api_fee:+.4f} / {api_pnl - api_fee:+.4f} SOL |",
-            f"| Deposits recycled | {api_dep:.2f} SOL across {len(flows)} cached closes |",
-            "| Basis | Position flows; excludes wallet swap/gas costs; principal change is not HODL-relative IL |",
-        ]
-    else:
-        lines.append("| Cached LP flows | n/a (run dlmm_realized.py to reconcile this window) |")
-    try:
-        accounting = accounting_report(PROFILE_DIR, now)
-        groups = [g for g in accounting.get("rent_refund_groups", [])
-                  if cutoff <= g["first_activity"] <= g["last_activity"] <= now]
-        if groups:
-            # Groups are disjoint in accounting; count each shared refund once.
-            cash = sum(g["cash_with_matched_refunds_sol"] for g in groups)
-            roots = {root for g in groups for root in g["root_chain_ids"]}
-            lines.append(f"| Settled root cash + matched refunds (subset) | {cash:+.4f} SOL · {len(roots)} roots |")
-        else:
-            lines.append("| Settled root cash + matched refunds (subset) | Unmeasured: no complete matched groups in window |")
-        lines.append("| Cash basis | Whole root lifetimes inside window; includes network/cleanup fees; excludes open, carry-in and unmatched roots. Overlaps LP PnL; do not add. Not wallet-wide profit or win rate. |")
-        nav = accounting.get("nav_sol")
-        change = accounting.get("flow_adjusted_wealth_change_sol")
-        lines.append(f"| Marked wallet NAV | {nav:.4f} SOL |" if nav is not None else "| Marked wallet NAV | Unmeasured: missing/stale asset marks |")
-        lines.append(f"| Wealth change since first valid NAV mark (external flows removed) | {change:+.4f} SOL |" if change is not None else "| Flow-adjusted wealth change | Unmeasured: wallet coverage/classification incomplete |")
-        lines.append("| NAV basis | Native SOL + SPL liquidation quotes + LP marks + refundable rent; not a realized return |")
-    except Exception:
-        lines.append("| Wallet cash / NAV | Unavailable: accounting evidence could not be read |")
-    lines.append(f"| Open positions | {open_positions} |")
-
-    for m in ("turnover", "pulse", "casual", "multiday", "unknown"):
-        d = by_mode.get(m)
-        if not d:
-            continue
-        mh = sum(d["holds"]) / len(d["holds"]) if d["holds"] else None
-        lines.append(f"| {m} | {d['n']} reconciled LP closes · {d['w']}W · {d['pnl']:+.4f} SOL · hold {fmt_hold(mh)} |")
-
-    if chains:
-        lines.append("")
-        lines.append("♻️ Pool rebalance counters (rolling TTL; LP marks, not root-chain net PnL):")
-        for pool, cnt, pnl in chains:
-            lines.append(f"- {pool[:8]}… ×{cnt} · {pnl:+.4f} SOL")
-    if not closes and not chains:
-        lines.append("")
-        lines.append("No closes in window — nothing traded or everything still open.")
+    baseline = baseline_row(now)
+    if baseline:
+        rows.append(baseline)
+    lines = [f"📊 DLMM Scoreboard — last {hours}h · {local_time_str('%d %b %H:%M %Z')}", ""]
+    lines += md_table(rows)
+    lines += ["", "PnL counts reconciled closes only; wallet cash includes swap costs."]
     return "\n".join(lines)
 
 

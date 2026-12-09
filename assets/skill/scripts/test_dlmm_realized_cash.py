@@ -277,14 +277,11 @@ class StorageTests(unittest.TestCase):
                                            "pnl_basis": "realized"}], str(self.realized))
         with mock.patch.object(stats, "load_closes", return_value=closes), \
                 mock.patch.object(stats, "load_realized", return_value={}), \
-                mock.patch.object(stats, "redis_keys", return_value=[]), \
-                mock.patch.object(stats, "redis_scard", return_value=0), \
-                mock.patch.object(stats, "accounting_report", return_value={"rent_refund_groups": []}):
+                mock.patch.object(stats, "redis_scard", return_value=0):
             card = stats.build_card(24)
-            self.assertIn("Wallet cash PnL (swap proceeds) | -0.0200 SOL over 1/2", card)
-            self.assertIn("LP PnL on same closes -0.0100", card)
+            self.assertIn("| Wallet cash PnL | -0.0200 SOL (1/2 closes measured) |", card)
             with mock.patch.object(stats, "load_closes", return_value=[{"pnl_sol": .1, "pnl_basis": "realized"}]):
-                self.assertIn("Wallet cash PnL (swap proceeds) | Unmeasured", stats.build_card(24))
+                self.assertIn("| Wallet cash PnL | unmeasured (0/1 closes measured) |", stats.build_card(24))
 
         brief_path = Path(__file__).resolve().parents[2] / "hermes/scripts/sol_dlmm_proposal_brief.py"
         spec = importlib.util.spec_from_file_location("brief_cash", brief_path)

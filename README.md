@@ -323,6 +323,10 @@ DLMM_ALERT_TARGET=telegram        # instant trade-event alerts (close/rebalance/
 DLMM_TZ=UTC                       # report-card times and daily buckets (any IANA name,
                                   # e.g. America/New_York; empty/unset = UTC)
 DLMM_STATS_HOUR=09                # daily scoreboard send hour in DLMM_TZ (00-23, default 09)
+DLMM_BASELINE_SOL=                # optional: scoreboard "Total assets vs baseline" row
+                                  # (known_asset_subtotal_sol at the baseline; empty omits it)
+DLMM_BASELINE_FLOW_LAMPORTS=      # optional: that NAV row's external_flow_lamports, so
+                                  # deposits/withdrawals since are netted out
 ```
 
 And the daemon's own `.env` (this repo's root):
@@ -664,9 +668,11 @@ needed.
 python3 <profile>/skills/solana-dlmm/scripts/dlmm_stats.py [--hours 24] [--send]
 ```
 
-Deterministic metlex-style card (closes, win rate, avg hold, realized PnL,
-fees-vs-IL split, volume churned, per-mode breakdown, rebalance-chain PnL)
-built from the Meteora portfolio API + close journal + Redis — no LLM. The
+Deterministic phone card (closes with W/L and win rate, reconciled LP PnL,
+wallet-cash PnL with how many closes were measured, fees earned, avg hold, open
+positions, and an optional total-assets-vs-baseline row) built from the close
+journal, the reconciled flows, the NAV journal and Redis — no LLM. Research
+detail lives in its `--flag` reports. The
 monitor loop auto-sends it daily at `DLMM_STATS_HOUR` (default 09) in `DLMM_TZ` via `hermes send` when
 `DLMM_ALERT_TARGET` is set.
 
