@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.5](https://github.com/pgen0x/azimuth/compare/v2.34.4...v2.34.5) (2026-12-09)
+
+
+### Bug Fixes
+
+* **stats:** render the daily scoreboard as a short, valid phone table ([#384](https://github.com/pgen0x/azimuth/issues/384)) ([c227029](https://github.com/pgen0x/azimuth/commit/c227029d39f1b55deca2048ab181d637df9c47d3))
+
 ## [2.34.4](https://github.com/pgen0x/azimuth/compare/v2.34.3...v2.34.4) (2026-12-08)
 
 
