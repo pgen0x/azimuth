@@ -6,7 +6,10 @@ old deploy and close cards had none of that, plus a stray `Pool | ...` row befor
 the header, so they arrived as raw pipes. Synthetic data only."""
 import contextlib
 import io
+import json
+import os
 import re
+import tempfile
 import sys
 import unittest
 from pathlib import Path
@@ -47,6 +50,9 @@ class TableAssertions(unittest.TestCase):
         found = tables(text)
         # A table ends at a blank line; text glued to its last row is read as part of it.
         self.assertIsNone(re.search(r"^\|.*\|\n[^|\n]", text, re.M), text)
+        # ...and starts after one: a line glued above the header folds the table into its
+        # paragraph, which is how the scoreboard arrived as one long line (2026-12-09).
+        self.assertIsNone(re.search(r"^[^|\n].*\n\|", text, re.M), text)
         self.assertGreaterEqual(len(found), minimum, text)
         for block in found:
             self.assertEqual(block[:2], ["| Metric | Value |", "|---|---|"], text)
@@ -164,17 +170,49 @@ class StatusCardTests(TableAssertions):
                    oor_min=3, m5=None, h1=0.4, peak_pct=6.0, decision="HOLD", reason="synthetic")
         self.assertValidTables(uni_monitor.render_card([row]))
 
-    def test_scoreboard_card(self):
-        with patch.object(stats, "load_closes", return_value=[
-                {"mode": "pulse", "pnl_sol": 0.2, "pnl_basis": "realized", "age_min": 10}]), \
-                patch.object(stats, "load_realized", return_value={}), \
-                patch.object(stats.time, "time", return_value=100_000), \
-                patch.object(stats, "redis_keys", return_value=[]), \
-                patch.object(stats, "redis_scard", return_value=0), \
-                patch.object(stats, "accounting_report", return_value={"rent_refund_groups": []}), \
-                contextlib.redirect_stdout(io.StringIO()):
-            text = stats.build_card(24)
+    def scoreboard(self, env=None, nav_rows=(), scard=0):
+        with tempfile.TemporaryDirectory() as profile:
+            mem = Path(profile) / "memories"
+            mem.mkdir()
+            (mem / "dlmm_nav.jsonl").write_text("".join(json.dumps(r) + "\n" for r in nav_rows))
+            with patch.object(stats, "PROFILE_DIR", profile), \
+                    patch.object(stats, "load_closes", return_value=[
+                        {"mode": "pulse", "pnl_sol": 0.2, "pnl_basis": "realized", "age_min": 10}]), \
+                    patch.object(stats, "load_realized", return_value={}), \
+                    patch.object(stats.time, "time", return_value=100_000), \
+                    patch.object(stats, "redis_scard", return_value=scard), \
+                    patch.dict(os.environ, {"DLMM_BASELINE_SOL": "", "DLMM_BASELINE_FLOW_LAMPORTS": "",
+                                            **(env or {})}):
+                text = stats.build_card(24)
         self.assertValidTables(text)
+        return text
+
+    def test_scoreboard_card(self):
+        text = self.scoreboard()
+        title, blank, header = text.split("\n")[:3]
+        self.assertTrue(title.startswith("📊 DLMM Scoreboard"))
+        self.assertEqual((blank, header), ("", "| Metric | Value |"))
+        rows = [line.split(" | ")[0][2:] for line in tables(text)[0][2:]]
+        self.assertEqual(rows, ["Closes", "LP PnL", "Wallet cash PnL", "Fees earned", "Avg hold", "Open positions"])
+        self.assertLessEqual(len(text.split("\n")), 12)  # a phone card, not a report
+
+    def test_scoreboard_open_positions_unknown_when_redis_unreadable(self):
+        self.assertIn("| Open positions | unknown |", self.scoreboard(scard=None))
+        with patch.object(stats.subprocess, "run", side_effect=OSError("no redis-cli")):
+            self.assertIsNone(stats.redis_scard("k"))
+
+    def test_scoreboard_baseline_row(self):
+        nav = dict(ts=99_000, known_asset_subtotal_sol=2.0, external_flow_lamports=500_000_000,
+                   lp_mark_sol=0.0, wallet_history_complete=True)
+        straddled = dict(nav, ts=99_500, known_asset_subtotal_sol=9.0, snapshot_straddles_tx=True)
+        text = self.scoreboard({"DLMM_BASELINE_SOL": "1.5"}, [nav, straddled])
+        self.assertIn("| Total assets vs baseline | +0.5000 SOL (2.0000 now, not flow-adjusted) |", text)
+        text = self.scoreboard({"DLMM_BASELINE_SOL": "1.5", "DLMM_BASELINE_FLOW_LAMPORTS": "200000000"}, [nav])
+        self.assertIn("| Total assets vs baseline | +0.2000 SOL (2.0000 now, net of +0.3000 deposits) |", text)
+        self.assertIn("unknown (no usable NAV row)", self.scoreboard({"DLMM_BASELINE_SOL": "1.5"}, [straddled]))
+        self.assertIn("unknown (newest NAV row 25h old)",
+                      self.scoreboard({"DLMM_BASELINE_SOL": "1.5"}, [dict(nav, ts=10_000)]))
+        self.assertNotIn("baseline", self.scoreboard(nav_rows=[nav]))
 
 
 if __name__ == "__main__":
