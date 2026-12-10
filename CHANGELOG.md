@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.34.7](https://github.com/pgen0x/azimuth/compare/v2.34.6...v2.34.7) (2026-12-10)
+
+
+### Bug Fixes
+
+* **webhook:** sign V2 (timestamped) alongside legacy V1 for Hermes v1.0.0 ([#388](https://github.com/pgen0x/azimuth/issues/388)) ([ac18588](https://github.com/pgen0x/azimuth/commit/ac1858875627df397963b41b22b676b42c1260b3))
+
 ## [2.34.6](https://github.com/pgen0x/azimuth/compare/v2.34.5...v2.34.6) (2026-12-09)
 
 
