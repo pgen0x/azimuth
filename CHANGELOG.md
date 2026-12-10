@@ -5,6 +5,14 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.36.0](https://github.com/pgen0x/azimuth/compare/v2.35.0...v2.36.0) (2026-12-10)
+
+
+### Features
+
+* **doctor:** grouped, width-aware output and fix false FAIL/WARNs ([#392](https://github.com/pgen0x/azimuth/issues/392)) ([faac01d](https://github.com/pgen0x/azimuth/commit/faac01da4ece335471b529e8307dad348c8e22fd))
+* **doctor:** status-screen output with header box, icons and per-check facts ([#394](https://github.com/pgen0x/azimuth/issues/394)) ([d0cef58](https://github.com/pgen0x/azimuth/commit/d0cef586a166e87aa4236fd6e2f6431d6478153c))
+
 ## [2.35.0](https://github.com/pgen0x/azimuth/compare/v2.34.7...v2.35.0) (2026-12-10)
 
 
