@@ -118,6 +118,7 @@ func (d *doctor) overlayUnitEnv(u unitEnv, primary map[string]string) map[string
 	if extra > 0 || len(u.assignments) > 0 {
 		d.add("env.effective", Pass, "Judged azimuth.service's effective environment: the .env plus "+
 			strconv.Itoa(extra)+" drop-in file(s) and "+strconv.Itoa(len(u.assignments))+" Environment= setting(s).", "")
+		d.value("env.effective", "as azimuth.service: + "+strconv.Itoa(extra)+" drop-in(s), "+strconv.Itoa(len(u.assignments))+" Environment=")
 	}
 	return merged
 }

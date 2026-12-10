@@ -1,0 +1,20 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                              🩺 azimuth doctor                               │
+│          azimuth 2.36.0 · Hermes 1.0.0 · linux/arm64 · profile dlmm          │
+│                           ✗ 1 failure, 2 warnings                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+◆ Environment                                                    1 ✓ 1 ⚠ 1 ✗ 1 ℹ
+  ✗ permissions
+    → Configuration permissions must be 0600.
+    → fix: Run chmod 600 on the selected .env.
+  ⚠ DRY_RUN  off (live trading)
+    → Dry-run safety is not enabled explicitly.
+    → fix: Set DRY_RUN=true until ready for live operation.
+
+◆ systemd units                                                          2 ✓ 1 ⚠
+  ⚠ azimuth-sol-net-experiment.timer
+    → User unit is installed but is not both active and enabled.
+    → fix: Review configuration, then enable and start azimuth-sol-net-experiment.timer when ready.
+
+16 passed · 2 warnings · 1 failure · 2 info · 12.3s

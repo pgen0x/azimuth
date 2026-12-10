@@ -32,11 +32,13 @@ func (d *doctor) redis(ctx context.Context) {
 	defer cancel()
 	rdb := redis.NewClient(&redis.Options{Addr: addr, Password: d.values["REDISCLI_AUTH"], DialTimeout: d.opts.Timeout, ReadTimeout: d.opts.Timeout, WriteTimeout: d.opts.Timeout, MaxRetries: -1, ContextTimeoutEnabled: true, DisableIndentity: true})
 	defer rdb.Close()
+	started := time.Now()
 	if err := rdb.Ping(ctx).Err(); err != nil {
 		d.add("redis", Fail, "Redis PING or authentication failed.", "Check reachability and REDISCLI_AUTH; no data keys were read or written.")
 		return
 	}
 	d.add("redis", Pass, "Redis authenticated PING succeeded.", "")
+	d.value("redis", "authenticated PING "+latency(time.Since(started)))
 }
 
 func (d *doctor) rpcCall(ctx context.Context, endpoint, method string, params any, target any) error {
@@ -99,7 +101,9 @@ func (d *doctor) rpc(ctx context.Context) {
 			d.add("rpc."+strconv.Itoa(index+1), Fail, "RPC health request failed.", "Check endpoint availability, authentication and rate limits.")
 			continue
 		}
-		d.add("rpc."+strconv.Itoa(index+1), Pass, fmt.Sprintf("Read-only health request completed in %d ms.", time.Since(start).Milliseconds()), "")
+		ms := time.Since(start).Milliseconds()
+		d.add("rpc."+strconv.Itoa(index+1), Pass, fmt.Sprintf("Read-only health request completed in %d ms.", ms), "")
+		d.value("rpc."+strconv.Itoa(index+1), "healthy "+latency(time.Duration(ms)*time.Millisecond))
 		if selected == "" {
 			selected = endpoint
 		}
@@ -129,6 +133,7 @@ func (d *doctor) rpc(ctx context.Context) {
 		return
 	}
 	d.add("wallet.balance", Pass, "Read-only balance check succeeded; native gas funds are present.", "")
+	d.value("wallet.balance", "funded")
 }
 
 func (d *doctor) walletSkipped() {

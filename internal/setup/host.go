@@ -45,6 +45,7 @@ func (d *doctor) services(ctx context.Context) {
 			continue
 		}
 		d.add("unit."+u.name, Pass, "User unit matches its expected installation state.", "")
+		d.value("unit."+u.name, state["ActiveState"]+", "+state["UnitFileState"])
 	}
 	usr, err := user.Current()
 	if err != nil {
@@ -56,6 +57,7 @@ func (d *doctor) services(ctx context.Context) {
 		d.add("linger", Warn, "User linger is disabled or unavailable.", "Run loginctl enable-linger for the intended user to keep user services running after logout.")
 	} else {
 		d.add("linger", Pass, "User linger is enabled.", "")
+		d.value("linger", "enabled")
 	}
 }
 
@@ -77,6 +79,7 @@ func (d *doctor) skill() {
 		return
 	}
 	d.add("profile.skill", Pass, "Profile scripts symlink points into this checkout.", "")
+	d.value("profile.skill", "linked to this checkout")
 }
 
 func (d *doctor) binaries() {
@@ -109,6 +112,7 @@ func (d *doctor) binaries() {
 		}
 		if osName == "script" {
 			d.add(name, Pass, "Script uses an interpreter; interpreter binaries are checked separately.", "")
+			d.value(name, "script")
 			continue
 		}
 		match := false
@@ -122,6 +126,7 @@ func (d *doctor) binaries() {
 			continue
 		}
 		d.add(name, Pass, "Executable architecture matches the host.", "")
+		d.value(name, osName+"/"+runtime.GOARCH)
 	}
 }
 

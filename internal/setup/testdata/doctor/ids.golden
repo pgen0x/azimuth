@@ -1,0 +1,53 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                              🩺 azimuth doctor                               │
+│          azimuth 2.36.0 · Hermes 1.0.0 · linux/arm64 · profile dlmm          │
+│                           ✗ 1 failure, 2 warnings                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+◆ Environment                                                    1 ✓ 1 ⚠ 1 ✗ 1 ℹ
+  ✗ permissions                                                  env.permissions
+    → Configuration permissions must be 0600.
+    → fix: Run chmod 600 on the selected .env.
+  ✓ schema   valid for solana, ai                                     env.schema
+  ℹ SOLANA_PUBLIC_KEY                                      env.SOLANA_PUBLIC_KEY
+    → Not required in the daemon env; it lives in the Hermes profile env file (not read by doctor).
+  ⚠ DRY_RUN  off (live trading)                                      env.dry_run
+    → Dry-run safety is not enabled explicitly.
+    → fix: Set DRY_RUN=true until ready for live operation.
+
+◆ Tools                                                                      3 ✓
+  ✓ go       1.24.4                                                      tool.go
+  ✓ python3  3.12.3                                                 tool.python3
+  ✓ hermes   1.0.0                                                   tool.hermes
+
+◆ Hermes                                                                     3 ✓
+  ✓ Hermes         1.0.0                                          hermes.version
+  ✓ webhook pin    generic (V2)                               hermes.webhook.pin
+  ✓ skill symlink  linked to this checkout                         profile.skill
+
+◆ Redis / RPC / Wallet                                                   2 ✓ 1 ℹ
+  ✓ Redis   authenticated PING 2ms                                         redis
+  ✓ RPC #1  healthy 120ms                                                  rpc.1
+  ℹ wallet balance                                                wallet.balance
+    → Balance not checked: SOLANA_PUBLIC_KEY lives in the profile, not the daemon env.
+    → fix: Set SOLANA_PUBLIC_KEY in the daemon env to have doctor read the balance.
+
+◆ AI route                                                                   1 ✓
+  ✓ AI probe  model answered in 3.4s                                    ai.probe
+
+◆ systemd units                                                          2 ✓ 1 ⚠
+  ✓ azimuth.service  active, enabled                        unit.azimuth.service
+  ⚠ azimuth-sol-net-experiment.timer       unit.azimuth-sol-net-experiment.timer
+    → User unit is installed but is not both active and enabled.
+    → fix: Review configuration, then enable and start azimuth-sol-net-experiment.timer when ready.
+  ✓ linger           enabled                                              linger
+
+◆ Host resources                                                             3 ✓
+  ✓ host    linux/arm64                                                     host
+  ✓ disk    81 GB free (42%)                                                disk
+  ✓ memory  4.2 GB available                                              memory
+
+◆ Binaries                                                                   1 ✓
+  ✓ azimuth  linux/arm64                                          binary.azimuth
+
+16 passed · 2 warnings · 1 failure · 2 info · 12.3s

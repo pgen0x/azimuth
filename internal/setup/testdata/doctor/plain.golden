@@ -1,0 +1,22 @@
+STATUS  CHECK                                  DETAIL                                                                                         FIX
+PASS    host                                   linux/arm64                                                                                    
+FAIL    env.permissions                        Configuration permissions must be 0600.                                                        Run chmod 600 on the selected .env.
+PASS    env.schema                             Present settings and routing requirements match the schema.                                    
+INFO    env.SOLANA_PUBLIC_KEY                  Not required in the daemon env; it lives in the Hermes profile env file (not read by doctor).  
+WARN    env.dry_run                            Dry-run safety is not enabled explicitly.                                                      Set DRY_RUN=true until ready for live operation.
+PASS    tool.go                                Version 1.24 meets the minimum.                                                                
+PASS    tool.python3                           Version 3.12 meets the minimum.                                                                
+PASS    tool.hermes                            Hermes executable is installed.                                                                
+PASS    hermes.version                         Hermes 1.0.0.                                                                                  
+PASS    hermes.webhook.pin                     The dlmm-signal route is pinned to the generic (V2) signature.                                 
+PASS    profile.skill                          Profile scripts symlink points into this checkout.                                             
+PASS    redis                                  Redis authenticated PING succeeded.                                                            
+PASS    rpc.1                                  Read-only health request completed in 120 ms.                                                  
+INFO    wallet.balance                         Balance not checked: SOLANA_PUBLIC_KEY lives in the profile, not the daemon env.               Set SOLANA_PUBLIC_KEY in the daemon env to have doctor read the balance.
+PASS    ai.probe                               Read-only AI health command succeeded.                                                         
+PASS    unit.azimuth.service                   User unit matches its expected installation state.                                             
+WARN    unit.azimuth-sol-net-experiment.timer  User unit is installed but is not both active and enabled.                                     Review configuration, then enable and start azimuth-sol-net-experiment.timer when ready.
+PASS    linger                                 User linger is enabled.                                                                        
+PASS    disk                                   Available space meets the recommended threshold.                                               
+PASS    memory                                 Available space meets the recommended threshold.                                               
+PASS    binary.azimuth                         Executable architecture matches the host.                                                      
