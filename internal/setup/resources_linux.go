@@ -18,7 +18,11 @@ func (d *doctor) resources() {
 	if err := syscall.Statfs(d.opts.RepoDir, &stat); err != nil {
 		d.add("disk", Warn, "Cannot measure free disk space.", "Check filesystem availability.")
 	} else {
-		d.resource("disk", stat.Bavail*uint64(stat.Bsize), minDiskBytes, "Free at least 1 GiB on the repository filesystem.")
+		free, total := stat.Bavail*uint64(stat.Bsize), stat.Blocks*uint64(stat.Bsize)
+		d.resource("disk", free, minDiskBytes, "Free at least 1 GiB on the repository filesystem.")
+		if total > 0 {
+			d.value("disk", fmt.Sprintf("%s free (%d%%)", humanBytes(free), free*100/total))
+		}
 	}
 	data, err := os.ReadFile("/proc/meminfo")
 	if err != nil {
@@ -31,6 +35,7 @@ func (d *doctor) resources() {
 		return
 	}
 	d.resource("memory", available, minMemoryBytes, "Free at least 512 MiB of available memory.")
+	d.value("memory", humanBytes(available)+" available")
 }
 
 func memAvailable(data string) (uint64, bool) {

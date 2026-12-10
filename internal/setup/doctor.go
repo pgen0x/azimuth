@@ -40,6 +40,11 @@ type Report struct {
 	Checks []Check `json:"checks"`
 	// Hermes is the installed Hermes version for the human summary; not part of --json.
 	Hermes string `json:"-"`
+	// Profile is the base name of the Hermes profile doctor inspected; not part of --json.
+	Profile string `json:"-"`
+	// Values holds a short fact per check id for the human view (a version, a latency, a size).
+	// Never a configured value or a secret; not part of --json or --plain.
+	Values map[string]string `json:"-"`
 }
 
 func (r Report) ExitCode() int {
@@ -136,6 +141,9 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	d.host()
 	d.config(ctx, explicitEnv)
 	d.resolveProfile()
+	if d.opts.ProfileDir != "" {
+		d.report.Profile = filepath.Base(d.opts.ProfileDir)
+	}
 	d.tools(ctx)
 	d.redis(ctx)
 	d.rpc(ctx)
@@ -150,6 +158,14 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	return d.report
 }
 
+// value records a short fact for a check's one-line human view; never a configured value.
+func (d *doctor) value(name, v string) {
+	if d.report.Values == nil {
+		d.report.Values = map[string]string{}
+	}
+	d.report.Values[name] = v
+}
+
 func (d *doctor) add(name string, status Status, detail, hint string) {
 	d.report.Checks = append(d.report.Checks, Check{name, status, detail, hint})
 }
@@ -162,6 +178,7 @@ func (d *doctor) host() {
 		hint = "Use Linux for the systemd user services; foreground execution is available."
 	}
 	d.add("host", s, runtime.GOOS+"/"+runtime.GOARCH, hint)
+	d.value("host", runtime.GOOS+"/"+runtime.GOARCH)
 }
 
 // resolveProfile picks the profile when --profile was not given: the one the daemon's commands
@@ -197,6 +214,7 @@ func (d *doctor) config(ctx context.Context, explicitEnv bool) {
 		d.add("env.permissions", Fail, "Configuration permissions must be 0600.", "Run chmod 600 on the selected .env.")
 	} else {
 		d.add("env.permissions", Pass, "Configuration permissions are 0600.", "")
+		d.value("env.permissions", "0600")
 	}
 	f, err := os.Open(d.opts.EnvFile)
 	if err != nil {
@@ -229,11 +247,14 @@ func (d *doctor) config(ctx context.Context, explicitEnv bool) {
 	}
 	if failed == 0 {
 		d.add("env.schema", Pass, "Present settings and routing requirements match the schema.", "")
+		d.value("env.schema", "valid for "+strings.Join(modes, ", "))
 	}
 	if values["DRY_RUN"] != "true" {
 		d.add("env.dry_run", Warn, "Dry-run safety is not enabled explicitly.", "Set DRY_RUN=true until ready for live operation.")
+		d.value("env.dry_run", "off (live trading)")
 	} else {
 		d.add("env.dry_run", Pass, "Selected config requests dry runs; profile executor settings are not inspected.", "")
+		d.value("env.dry_run", "on")
 	}
 }
 
@@ -293,6 +314,7 @@ func (d *doctor) tools(ctx context.Context) {
 			d.add("tool."+name, Warn, "Optional tool is not installed.", "Install "+name+" if its installation or operator features are needed.")
 		} else {
 			d.add("tool."+name, Pass, "Optional tool is installed.", "")
+			d.value("tool."+name, "installed")
 		}
 	}
 	for _, tool := range []struct {
@@ -325,6 +347,7 @@ func (d *doctor) tools(ctx context.Context) {
 			continue
 		}
 		d.add("tool."+tool.name, Pass, fmt.Sprintf("Version %d.%d meets the minimum.", major, minor), "")
+		d.value("tool."+tool.name, strings.TrimLeftFunc(m[0], func(r rune) bool { return r < '0' || r > '9' }))
 	}
 	hermes, err := d.opts.LookPath("hermes")
 	if err != nil {
@@ -389,6 +412,7 @@ func (d *doctor) tools(ctx context.Context) {
 		d.add("hermes.runtime", Warn, "legacy venv; AI_HEALTH_CMD should use the bundled runtime", "Install Hermes' bundled runtime under HERMES_HOME_BASE/tools or pass --hermes-python.")
 	} else {
 		d.add("hermes.runtime", Pass, "Selected runtime imports hermes_bootstrap and the Hermes provider resolver.", "")
+		d.value("hermes.runtime", "bundled Python, provider imports OK")
 	}
 }
 
@@ -396,6 +420,7 @@ func (d *doctor) ai(ctx context.Context) {
 	args := strings.Fields(d.values["AI_HEALTH_CMD"])
 	if len(args) == 0 {
 		d.add("ai.probe", Pass, "AI route is not configured.", "")
+		d.value("ai.probe", "not configured")
 		return
 	}
 	// Run it the way the daemon does: with the daemon's environment (the effective unit env when
@@ -407,7 +432,9 @@ func (d *doctor) ai(ctx context.Context) {
 	}
 	probeCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
 	defer cancel()
+	started := time.Now()
 	res, err := d.opts.Run(probeCtx, args[0], args[1:], env, "")
+	took := time.Since(started)
 	if res.Code == 17 {
 		d.add("ai.probe", Warn, "AI route marked faulty by recent agent-turn outcomes (exit 17); the daemon routes deterministic entry for up to 2h.", "Expected after a burst of agent-turn faults; it clears on its own. Check dlmm_ai_turns.jsonl if it persists.")
 		return
@@ -421,6 +448,7 @@ func (d *doctor) ai(ctx context.Context) {
 		return
 	}
 	d.add("ai.probe", Pass, "Read-only AI health command succeeded.", "")
+	d.value("ai.probe", fmt.Sprintf("model answered in %.1fs", took.Seconds()))
 }
 
 // Only bounded output is retained, and callers never echo command errors.
@@ -497,6 +525,7 @@ func (d *doctor) hermesScriptsDrift() {
 	}
 	if len(drifted) == 0 && len(missing) == 0 {
 		d.add("hermes.scripts.drift", Pass, "Installed Hermes scripts match the repo.", "")
+		d.value("hermes.scripts.drift", "in sync")
 		return
 	}
 	var parts []string
@@ -526,6 +555,8 @@ func (d *doctor) hermesVersion(ctx context.Context, hermes string) {
 	d.hermesMajor, _ = strconv.Atoi(m[1])
 	version := m[1] + "." + m[2] + "." + m[3]
 	d.report.Hermes = version
+	d.value("hermes.version", version)
+	d.value("tool.hermes", version)
 	if d.hermesMajor < 1 {
 		d.add("hermes.version", Warn, "Hermes "+version+" predates 1.0.0. Hermes 1.0 rejects the V1-only webhook signature that azimuth before 2.34.7 sent.",
 			"Keep azimuth at 2.34.7 or newer before running `hermes update`, then re-run ./install.sh <profile>.")
@@ -556,6 +587,7 @@ func (d *doctor) hermesWebhookPin() {
 	switch {
 	case set && pin == "generic":
 		d.add("hermes.webhook.pin", Pass, "The dlmm-signal route is pinned to the generic (V2) signature.", "")
+		d.value("hermes.webhook.pin", "generic (V2)")
 	case set:
 		d.add("hermes.webhook.pin", Fail, fmt.Sprintf("The dlmm-signal route is pinned to %v in %s; Hermes will reject the daemon's V2 signature.", pin, path),
 			`Set "signature": "generic" on the dlmm-signal route.`)
@@ -603,6 +635,7 @@ func (d *doctor) hermesWebhookDrift() {
 	}
 	if want == got {
 		d.add("hermes.webhook.drift", Pass, "The gateway's dlmm-signal prompt matches the profile's.", "")
+		d.value("hermes.webhook.drift", "in sync")
 		return
 	}
 	d.add("hermes.webhook.drift", Warn, "The gateway serves a different dlmm-signal prompt ("+rootPath+") than the profile's ("+profilePath+").",

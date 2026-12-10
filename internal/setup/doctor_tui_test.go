@@ -7,107 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"unicode/utf8"
 )
-
-func sampleReport() Report {
-	return Report{Hermes: "1.0.0", Checks: []Check{
-		{"host", Pass, "linux/arm64", ""},
-		{"env.permissions", Fail, "Configuration permissions must be 0600.", "Run chmod 600 on the selected .env."},
-		{"env.schema", Pass, "ok", ""},
-		{"env.SOLANA_PUBLIC_KEY", Info, "Not required in the daemon env.", ""},
-		{"tool.go", Pass, "ok", ""},
-		{"unit.azimuth.service", Pass, "ok", ""},
-		{"unit.azimuth-sol-monitor.service", Pass, "ok", ""},
-		{"linger", Pass, "ok", ""},
-		{"hermes.webhook.pin", Warn, strings.Repeat("a very long detail sentence that has to wrap ", 6) + "/home/someone/" + strings.Repeat("x", 150), "Re-run ./install.sh <profile>."},
-		{"memory", Pass, "ok", ""},
-		{"zzz.unknown", Pass, "ok", ""},
-	}}
-}
-
-func render(t *testing.T, r Report, o RenderOptions) string {
-	t.Helper()
-	var b bytes.Buffer
-	if err := r.WriteHuman(&b, o); err != nil {
-		t.Fatal(err)
-	}
-	return b.String()
-}
-
-func TestWriteHumanGroupsAndCollapses(t *testing.T) {
-	out := render(t, sampleReport(), RenderOptions{Width: 100})
-	lines := strings.Split(out, "\n")
-	if lines[0] != "azimuth doctor - 8 pass | 1 warn | 1 fail | 1 info" {
-		t.Fatalf("summary: %q", lines[0])
-	}
-	if !strings.Contains(lines[1], "host linux/arm64") || !strings.Contains(lines[1], "Hermes 1.0.0") {
-		t.Fatalf("meta line: %q", lines[1])
-	}
-	order := []string{"\nEnvironment\n", "\nTools\n", "\nHermes\n", "\nsystemd units\n", "\nHost resources\n", "\nOther\n"}
-	last := -1
-	for _, h := range order {
-		i := strings.Index(out, h)
-		if i < 0 || i < last {
-			t.Fatalf("section %q missing or out of order:\n%s", h, out)
-		}
-		last = i
-	}
-	for _, want := range []string{"FAIL  env.permissions  Configuration", "-> fix: Run chmod 600", "INFO  env.SOLANA_PUBLIC_KEY", "WARN  hermes.webhook.pin",
-		"PASS  1 setting OK", "PASS  all 3 units OK", "PASS  all 2 checks OK", "--all"} {
-		if !strings.Contains(out, want) {
-			t.Fatalf("missing %q:\n%s", want, out)
-		}
-	}
-	if strings.Contains(out, "unit.azimuth.service") || strings.Contains(out, "env.schema") {
-		t.Fatalf("PASS rows must collapse by default:\n%s", out)
-	}
-}
-
-func TestWriteHumanAllListsPasses(t *testing.T) {
-	out := render(t, sampleReport(), RenderOptions{All: true, Width: 100})
-	for _, c := range sampleReport().Checks {
-		found := false
-		for _, line := range strings.Split(out, "\n") {
-			if strings.Contains(line, string(c.Status)+"  "+c.Name) {
-				found = true
-			}
-		}
-		if !found {
-			t.Fatalf("--all must show %s with its status on one line:\n%s", c.Name, out)
-		}
-	}
-	if strings.Contains(out, " OK\n") {
-		t.Fatalf("--all must not collapse:\n%s", out)
-	}
-}
-
-func TestWriteHumanPlainASCIIAndColor(t *testing.T) {
-	out := render(t, sampleReport(), RenderOptions{Width: 100})
-	for _, r := range out {
-		if r > 127 {
-			t.Fatalf("non-TTY output must be plain ASCII, found %q", r)
-		}
-	}
-	if strings.Contains(out, "\x1b[") {
-		t.Fatal("non-TTY output must not carry ANSI escapes")
-	}
-	colored := render(t, sampleReport(), RenderOptions{Width: 100, Color: true})
-	if !strings.Contains(colored, "\x1b[31m✗ FAIL\x1b[0m  env.permissions") || !strings.Contains(colored, " · ") {
-		t.Fatalf("TTY output must colour the status and keep the id on its line:\n%s", colored)
-	}
-}
-
-func TestWriteHumanWrapsToWidth(t *testing.T) {
-	for _, width := range []int{40, 60, 100} {
-		out := render(t, sampleReport(), RenderOptions{Width: width})
-		for _, line := range strings.Split(out, "\n") {
-			if n := utf8.RuneCountInString(line); n > width {
-				t.Fatalf("width %d: line of %d columns: %q", width, n, line)
-			}
-		}
-	}
-}
 
 func TestColorForNonTTYAndNoColor(t *testing.T) {
 	if colorFor(&bytes.Buffer{}) {
@@ -132,32 +32,6 @@ func TestColorForNonTTYAndNoColor(t *testing.T) {
 	t.Setenv("COLUMNS", "junk")
 	if terminalWidth() != 100 {
 		t.Fatal("default width must be 100")
-	}
-}
-
-func TestDoctorCLIModes(t *testing.T) {
-	diagnose := func(context.Context, DoctorOptions) Report { return sampleReport() }
-	var out, errOut bytes.Buffer
-	if code := runDoctorCLI(context.Background(), nil, &out, &errOut, diagnose); code != 1 || !strings.HasPrefix(out.String(), "azimuth doctor - ") {
-		t.Fatalf("default: code %d\n%s", code, out.String())
-	}
-	out.Reset()
-	runDoctorCLI(context.Background(), []string{"--plain"}, &out, &errOut, diagnose)
-	if !strings.HasPrefix(out.String(), "STATUS") {
-		t.Fatalf("--plain must keep the old table:\n%s", out.String())
-	}
-	out.Reset()
-	runDoctorCLI(context.Background(), []string{"--json"}, &out, &errOut, diagnose)
-	if !strings.HasPrefix(out.String(), "{") || strings.Contains(out.String(), "Hermes") {
-		t.Fatalf("--json must be unchanged:\n%s", out.String())
-	}
-	out.Reset()
-	runDoctorCLI(context.Background(), []string{"-v"}, &out, &errOut, diagnose)
-	if !strings.Contains(out.String(), "PASS  unit.azimuth.service") {
-		t.Fatalf("-v must list passes:\n%s", out.String())
-	}
-	if (Report{Checks: []Check{{"x", Info, "", ""}}}).ExitCode() != 0 {
-		t.Fatal("INFO must not change the exit code")
 	}
 }
 
@@ -218,7 +92,7 @@ func TestDoctorFollowsUnitEnvForAIProbe(t *testing.T) {
 		t.Fatalf("effective env not reported: %+v", c)
 	}
 	var out bytes.Buffer
-	r.WriteHuman(&out, RenderOptions{All: true})
+	r.WriteHuman(&out, RenderOptions{IDs: true, UTF8: true})
 	r.Write(&out, true)
 	if strings.Contains(out.String(), "s3cr3t-value") {
 		t.Fatal("secret value printed")

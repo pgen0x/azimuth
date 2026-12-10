@@ -1,0 +1,53 @@
+┌──────────────────────────────────────────────────────────────────────────────┐
+│ [1m                             🩺 azimuth doctor                              [0m │
+│          azimuth 2.36.0 · Hermes 1.0.0 · linux/arm64 · profile dlmm          │
+│                           [1m[31m✗ 1 failure, 2 warnings[0m[0m                            │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+[1m◆ Environment[0m                                                    [32m1 ✓[0m [33m1 ⚠[0m [31m1 ✗[0m [34m1 ℹ[0m
+  [31m✗[0m permissions
+    [2m→ [0mConfiguration permissions must be 0600.
+    [2m→ [0m[31mfix: [0mRun chmod 600 on the selected .env.
+  [32m✓[0m schema   valid for solana, ai
+  [34mℹ[0m SOLANA_PUBLIC_KEY
+    [2m→ [0m[2mNot required in the daemon env; it lives in the Hermes profile env file (not read by doctor).[0m
+  [33m⚠[0m DRY_RUN  off (live trading)
+    [2m→ [0mDry-run safety is not enabled explicitly.
+    [2m→ [0m[33mfix: [0mSet DRY_RUN=true until ready for live operation.
+
+[1m◆ Tools[0m                                                                      [32m3 ✓[0m
+  [32m✓[0m go       1.24.4
+  [32m✓[0m python3  3.12.3
+  [32m✓[0m hermes   1.0.0
+
+[1m◆ Hermes[0m                                                                     [32m3 ✓[0m
+  [32m✓[0m Hermes         1.0.0
+  [32m✓[0m webhook pin    generic (V2)
+  [32m✓[0m skill symlink  linked to this checkout
+
+[1m◆ Redis / RPC / Wallet[0m                                                   [32m2 ✓[0m [34m1 ℹ[0m
+  [32m✓[0m Redis   authenticated PING 2ms
+  [32m✓[0m RPC #1  healthy 120ms
+  [34mℹ[0m wallet balance
+    [2m→ [0m[2mBalance not checked: SOLANA_PUBLIC_KEY lives in the profile, not the daemon env.[0m
+    [2m→ [0m[34mfix: [0mSet SOLANA_PUBLIC_KEY in the daemon env to have doctor read the balance.
+
+[1m◆ AI route[0m                                                                   [32m1 ✓[0m
+  [32m✓[0m AI probe  model answered in 3.4s
+
+[1m◆ systemd units[0m                                                          [32m2 ✓[0m [33m1 ⚠[0m
+  [32m✓[0m azimuth.service  active, enabled
+  [33m⚠[0m azimuth-sol-net-experiment.timer
+    [2m→ [0mUser unit is installed but is not both active and enabled.
+    [2m→ [0m[33mfix: [0mReview configuration, then enable and start azimuth-sol-net-experiment.timer when ready.
+  [32m✓[0m linger           enabled
+
+[1m◆ Host resources[0m                                                             [32m3 ✓[0m
+  [32m✓[0m host    linux/arm64
+  [32m✓[0m disk    81 GB free (42%)
+  [32m✓[0m memory  4.2 GB available
+
+[1m◆ Binaries[0m                                                                   [32m1 ✓[0m
+  [32m✓[0m azimuth  linux/arm64
+
+[2m16 passed · 2 warnings · 1 failure · 2 info · 12.3s[0m
