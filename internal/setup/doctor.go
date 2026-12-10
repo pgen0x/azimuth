@@ -24,6 +24,9 @@ const (
 	Pass Status = "PASS"
 	Warn Status = "WARN"
 	Fail Status = "FAIL"
+	// Info is a finding that needs no action (e.g. a setting that lives in the profile, not here).
+	// It never affects the exit code.
+	Info Status = "INFO"
 )
 
 type Check struct {
@@ -35,6 +38,8 @@ type Check struct {
 
 type Report struct {
 	Checks []Check `json:"checks"`
+	// Hermes is the installed Hermes version for the human summary; not part of --json.
+	Hermes string `json:"-"`
 }
 
 func (r Report) ExitCode() int {
@@ -111,14 +116,12 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	if abs, err := filepath.Abs(opts.RepoDir); err == nil {
 		opts.RepoDir = abs
 	}
-	if opts.EnvFile == "" {
+	explicitEnv := opts.EnvFile != ""
+	if !explicitEnv {
 		opts.EnvFile = filepath.Join(opts.RepoDir, ".env")
 	}
 	if opts.HomeDir == "" {
 		opts.HomeDir, _ = os.UserHomeDir()
-	}
-	if opts.ProfileDir == "" {
-		opts.ProfileDir = filepath.Join(opts.HomeDir, ".hermes", "profiles", "dlmm")
 	}
 	if opts.Timeout <= 0 {
 		opts.Timeout = 5 * time.Second
@@ -131,7 +134,8 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	}
 	d := doctor{opts: opts, values: map[string]string{}, hermesMajor: -1}
 	d.host()
-	d.config()
+	d.config(ctx, explicitEnv)
+	d.resolveProfile()
 	d.tools(ctx)
 	d.redis(ctx)
 	d.rpc(ctx)
@@ -160,7 +164,26 @@ func (d *doctor) host() {
 	d.add("host", s, runtime.GOOS+"/"+runtime.GOARCH, hint)
 }
 
-func (d *doctor) config() {
+// resolveProfile picks the profile when --profile was not given: the one the daemon's commands
+// name or the only installed one, else ~/.hermes/profiles/dlmm when it exists. With none found
+// the profile checks report INFO "no profile selected" instead of a missing symlink.
+func (d *doctor) resolveProfile() {
+	if d.opts.ProfileDir != "" {
+		return
+	}
+	if p := d.detectProfile(); p != "" {
+		d.opts.ProfileDir = p
+		return
+	}
+	if p := filepath.Join(d.opts.HomeDir, ".hermes", "profiles", "dlmm"); isDir(p) {
+		d.opts.ProfileDir = p
+	}
+}
+
+// config reads the selected env file. Without an explicit --env-file, when azimuth.service loads
+// this checkout's file, the unit's drop-in EnvironmentFiles and Environment= are layered on, so
+// every check judges the values the daemon actually runs with.
+func (d *doctor) config(ctx context.Context, explicitEnv bool) {
 	info, err := os.Lstat(d.opts.EnvFile)
 	if err != nil {
 		d.add("env.file", Fail, "Configuration file is missing or unreadable.", "Create the selected .env from .env.example and set its permissions to 0600.")
@@ -186,13 +209,25 @@ func (d *doctor) config() {
 		d.add("env.syntax", Fail, "Cannot parse literal dotenv assignments.", "Use NAME=value or quoted literal values; shell expansion is not supported.")
 		return
 	}
+	if !explicitEnv {
+		if u, ok := d.loadUnitEnv(ctx); ok {
+			values = d.overlayUnitEnv(u, values)
+		}
+	}
 	d.values = values
 	modes := ActiveModes(values)
 	issues := ValidateConfig(values, modes)
+	failed := 0
 	for _, issue := range issues {
+		if profileEnvKeys[issue.Name] && strings.TrimSpace(values[issue.Name]) == "" {
+			// The daemon never reads these; the pipeline it execs reads them from the profile.
+			d.add("env."+issue.Name, Info, "Not required in the daemon env; it lives in the Hermes profile env file (not read by doctor).", "")
+			continue
+		}
 		d.add("env."+issue.Name, Fail, issue.Message, issue.Hint)
+		failed++
 	}
-	if len(issues) == 0 {
+	if failed == 0 {
 		d.add("env.schema", Pass, "Present settings and routing requirements match the schema.", "")
 	}
 	if values["DRY_RUN"] != "true" {
@@ -363,7 +398,20 @@ func (d *doctor) ai(ctx context.Context) {
 		d.add("ai.probe", Pass, "AI route is not configured.", "")
 		return
 	}
-	res, err := d.command(ctx, 65*time.Second, args[0], args[1:]...)
+	// Run it the way the daemon does: with the daemon's environment (the effective unit env when
+	// doctor read it), so a wrapper the daemon relies on resolves the same interpreter and profile.
+	// The values go to the child only and are never printed.
+	env := []string{"PYTHONDONTWRITEBYTECODE=1"}
+	for k, v := range d.values {
+		env = append(env, k+"="+v)
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, 65*time.Second)
+	defer cancel()
+	res, err := d.opts.Run(probeCtx, args[0], args[1:], env, "")
+	if res.Code == 17 {
+		d.add("ai.probe", Warn, "AI route marked faulty by recent agent-turn outcomes (exit 17); the daemon routes deterministic entry for up to 2h.", "Expected after a burst of agent-turn faults; it clears on its own. Check dlmm_ai_turns.jsonl if it persists.")
+		return
+	}
 	if res.Code == 14 {
 		d.add("ai.probe", Fail, "AI probe returned config_error (exit 14); runtime dependencies or configuration are missing.", "Run the probe with Hermes' bundled interpreter and repair its configuration; fallback would hide this error.")
 		return
@@ -477,6 +525,7 @@ func (d *doctor) hermesVersion(ctx context.Context, hermes string) {
 	}
 	d.hermesMajor, _ = strconv.Atoi(m[1])
 	version := m[1] + "." + m[2] + "." + m[3]
+	d.report.Hermes = version
 	if d.hermesMajor < 1 {
 		d.add("hermes.version", Warn, "Hermes "+version+" predates 1.0.0. Hermes 1.0 rejects the V1-only webhook signature that azimuth before 2.34.7 sent.",
 			"Keep azimuth at 2.34.7 or newer before running `hermes update`, then re-run ./install.sh <profile>.")
@@ -522,6 +571,9 @@ func (d *doctor) hermesWebhookPin() {
 // an old STEP 5 after the repo was fixed. Skips silently when either file or entry is absent; never
 // prints the prompt.
 func (d *doctor) hermesWebhookDrift() {
+	if d.opts.ProfileDir == "" {
+		return
+	}
 	root := os.Getenv("HERMES_HOME")
 	if root == "" {
 		root = filepath.Join(d.opts.HomeDir, ".hermes")

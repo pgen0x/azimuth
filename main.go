@@ -25,6 +25,7 @@ import (
 var Version = "2.35.0" // x-release-please-version
 
 func main() {
+	setup.AzimuthVersion = Version
 	if len(os.Args) > 1 && os.Args[1] == "doctor" {
 		os.Exit(setup.RunDoctorCLI(context.Background(), os.Args[2:], os.Stdout, os.Stderr))
 	}
