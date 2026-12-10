@@ -572,7 +572,11 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   (`azimuth doctor` warns via `hermes.scripts.drift`). The gateway serves the
   ROOT `$HERMES_HOME/webhook_subscriptions.json`, not the profile copy, so
   install.sh merges the `dlmm-signal` prompt into both (operator-set fields
-  kept); `hermes.webhook.drift` warns when they differ.
+  kept); `hermes.webhook.drift` warns when they differ. The route ships
+  `"signature": "generic"` (Hermes >= 1.0 then accepts only V2; older Hermes
+  ignores the key); the merge adds it only where no pin is set, and
+  `hermes.webhook.pin` warns on an unpinned root route under Hermes >= 1.0
+  (`hermes.version` reads `hermes --version`) and fails on any other pin.
 
 ## Conventions that matter
 

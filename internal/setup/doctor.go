@@ -94,6 +94,9 @@ type doctor struct {
 	opts   DoctorOptions
 	report Report
 	values map[string]string
+	// hermesMajor is the installed Hermes major version from `hermes --version`;
+	// -1 when Hermes is absent or its version could not be read.
+	hermesMajor int
 }
 
 // Doctor performs diagnostics only: no deployment commands, key files or service changes.
@@ -126,7 +129,7 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	if opts.LookPath == nil {
 		opts.LookPath = exec.LookPath
 	}
-	d := doctor{opts: opts, values: map[string]string{}}
+	d := doctor{opts: opts, values: map[string]string{}, hermesMajor: -1}
 	d.host()
 	d.config()
 	d.tools(ctx)
@@ -137,6 +140,7 @@ func Doctor(ctx context.Context, opts DoctorOptions) Report {
 	d.skill()
 	d.hermesScriptsDrift()
 	d.hermesWebhookDrift()
+	d.hermesWebhookPin()
 	d.resources()
 	d.binaries()
 	return d.report
@@ -292,6 +296,7 @@ func (d *doctor) tools(ctx context.Context) {
 		d.add("tool.hermes", Warn, "Hermes is not installed.", "Install Hermes for the AI route and messaging integrations.")
 	} else {
 		d.add("tool.hermes", Pass, "Hermes executable is installed.", "")
+		d.hermesVersion(ctx, hermes)
 	}
 	python := d.opts.HermesPython
 	legacy := false
@@ -454,6 +459,61 @@ func (d *doctor) hermesScriptsDrift() {
 		parts = append(parts, "missing: "+strings.Join(missing, ", "))
 	}
 	d.add("hermes.scripts.drift", Warn, "Installed Hermes scripts differ from the repo ("+strings.Join(parts, "; ")+").", "Re-run ./install.sh <profile> (or ./azimuth setup --install).")
+}
+
+// hermesVersionPattern reads "Hermes Agent v1.0.0 (...)"; the leading v keeps it off the
+// Python/SDK versions `hermes --version` prints on later lines.
+var hermesVersionPattern = regexp.MustCompile(`\bv([0-9]+)\.([0-9]+)\.([0-9]+)`)
+
+// hermesVersion reports the installed Hermes version. 1.0.0 is the tested release; it rejects the
+// body-only V1 webhook signature, so a daemon older than 2.34.7 (V1 only) stops delivering after
+// `hermes update`. Below 1.0 is supported but warned, because that upgrade is the trap.
+func (d *doctor) hermesVersion(ctx context.Context, hermes string) {
+	res, err := d.command(ctx, d.opts.Timeout, hermes, "--version")
+	m := hermesVersionPattern.FindStringSubmatch(res.Output)
+	if err != nil || res.Code != 0 || m == nil {
+		d.add("hermes.version", Warn, "Cannot determine the installed Hermes version.", "Run `hermes --version`; 1.0.0 is the tested release.")
+		return
+	}
+	d.hermesMajor, _ = strconv.Atoi(m[1])
+	version := m[1] + "." + m[2] + "." + m[3]
+	if d.hermesMajor < 1 {
+		d.add("hermes.version", Warn, "Hermes "+version+" predates 1.0.0. Hermes 1.0 rejects the V1-only webhook signature that azimuth before 2.34.7 sent.",
+			"Keep azimuth at 2.34.7 or newer before running `hermes update`, then re-run ./install.sh <profile>.")
+		return
+	}
+	d.add("hermes.version", Pass, "Hermes "+version+".", "")
+}
+
+// hermesWebhookPin checks the dlmm-signal route's `signature` pin in the file the gateway serves
+// ($HERMES_HOME/webhook_subscriptions.json). The daemon signs V2, which only the `generic` pin
+// accepts; an unpinned route on Hermes >= 1.0 still accepts a captured V1 MAC relabelled as a
+// GitHub/Linear signature. Skips when the file or route is absent.
+func (d *doctor) hermesWebhookPin() {
+	root := os.Getenv("HERMES_HOME")
+	if root == "" {
+		root = filepath.Join(d.opts.HomeDir, ".hermes")
+	}
+	path := filepath.Join(root, "webhook_subscriptions.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return
+	}
+	var subs map[string]map[string]any
+	if json.Unmarshal(raw, &subs) != nil || subs["dlmm-signal"] == nil {
+		return
+	}
+	pin, set := subs["dlmm-signal"]["signature"]
+	switch {
+	case set && pin == "generic":
+		d.add("hermes.webhook.pin", Pass, "The dlmm-signal route is pinned to the generic (V2) signature.", "")
+	case set:
+		d.add("hermes.webhook.pin", Fail, fmt.Sprintf("The dlmm-signal route is pinned to %v in %s; Hermes will reject the daemon's V2 signature.", pin, path),
+			`Set "signature": "generic" on the dlmm-signal route.`)
+	case d.hermesMajor >= 1:
+		d.add("hermes.webhook.pin", Warn, "The dlmm-signal route in "+path+" has no signature pin, so a captured V1 signature can be replayed under another header.",
+			"Re-run ./install.sh <profile>; it adds \"signature\": \"generic\" and keeps secret/delivery/model.")
+	}
 }
 
 // hermesWebhookDrift compares the dlmm-signal prompt in <profile>/webhook_subscriptions.json

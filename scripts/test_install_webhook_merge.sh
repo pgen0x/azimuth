@@ -29,7 +29,17 @@ assert (e["secret"], e["deliver"], e["deliver_extra"], e["model"], e["enabled"],
 assert d["other-route"] == {"prompt": "untouched"}
 assert stat.S_IMODE(os.stat(sys.argv[1]).st_mode) == 0o600
 assert "CHOSEN_RECORD_JSON" not in e["prompt"]
+assert e["signature"] == "generic", "unpinned route must gain the generic signature pin"
 PY
+
+# An operator-set signature pin is kept, like the secret.
+python3 - "$ROOT" <<'PY'
+import json, sys
+d = json.load(open(sys.argv[1])); d["dlmm-signal"]["signature"] = "github"
+json.dump(d, open(sys.argv[1], "w"))
+PY
+merge_subscription "$ROOT" 0 >/dev/null
+python3 -c 'import json,sys; e=json.load(open(sys.argv[1]))["dlmm-signal"]; assert e["signature"]=="github", e' "$ROOT"
 [ -z "$(ls -A "$TMP/.hermes" | grep '^\.webhook_subscriptions\.' || true)" ] || { echo "temp file left behind"; exit 1; }
 
 # Root file without the entry, or no root file at all: nothing is created.
