@@ -60,6 +60,10 @@ func (d *doctor) services(ctx context.Context) {
 }
 
 func (d *doctor) skill() {
+	if d.opts.ProfileDir == "" {
+		d.add("profile.skill", Info, "No Hermes profile selected or detected; profile checks skipped.", "Pass --profile <dir> to inspect one.")
+		return
+	}
 	link := filepath.Join(d.opts.ProfileDir, "skills", "solana-dlmm", "scripts")
 	info, err := os.Lstat(link)
 	if err != nil || info.Mode()&os.ModeSymlink == 0 {

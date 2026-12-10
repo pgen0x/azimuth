@@ -80,8 +80,9 @@ func (d *doctor) rpcCall(ctx context.Context, endpoint, method string, params an
 func (d *doctor) rpc(ctx context.Context) {
 	endpoints := d.values["SOLANA_RPC_URLS"]
 	if endpoints == "" {
-		d.add("rpc", Warn, "No Solana RPC endpoint is configured in the selected file.", "Set SOLANA_RPC_URLS here; doctor does not read a profile .env.")
-		d.walletSkipped()
+		// The daemon never uses an RPC; the pipeline and monitor read theirs from the profile.
+		d.add("rpc", Info, "No SOLANA_RPC_URLS in the daemon env; the profile's RPC is not checked here (doctor never opens the profile env file).", "Set SOLANA_RPC_URLS in the daemon env to have doctor probe it.")
+		d.add("wallet.balance", Info, "Balance not checked: no RPC in the daemon env.", "")
 		return
 	}
 	if (Variable{Name: "SOLANA_RPC_URLS", Kind: "urls"}).Validate(endpoints) != nil {
@@ -104,7 +105,11 @@ func (d *doctor) rpc(ctx context.Context) {
 		}
 	}
 	pubkey := d.values["SOLANA_PUBLIC_KEY"]
-	if selected == "" || pubkey == "" {
+	if selected != "" && pubkey == "" {
+		d.add("wallet.balance", Info, "Balance not checked: SOLANA_PUBLIC_KEY lives in the profile, not the daemon env.", "Set SOLANA_PUBLIC_KEY in the daemon env to have doctor read the balance.")
+		return
+	}
+	if selected == "" {
 		d.walletSkipped()
 		return
 	}
