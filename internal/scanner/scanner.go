@@ -969,7 +969,7 @@ func (s *Scanner) pollRobinhood(ctx context.Context, mp robinhood.ModeParams, fe
 			if body, err := json.Marshal(batch); err == nil {
 				log.Printf("scanner[%s]: OBSERVE batch of %d pools: %s\n%s", mp.Mode, sent, rhBatchSummary(batch), body)
 			}
-		} else if err := s.fwd.Send("robinhood_pool_discovery", batch, now.Unix()); err != nil {
+		} else if err := s.fwd.Send("robinhood_pool_discovery", batch, time.Now().Unix()); err != nil { // send-time clock: V2 signature must land inside Hermes' 300s window
 			for _, k := range batchKeys {
 				s.seen.Unmark(ctx, k)
 			}

@@ -15,7 +15,16 @@ shape is identical in both flows.
 
 - **Method:** `POST`
 - **URL:** `HERMES_WEBHOOK_URL` (default `http://127.0.0.1:8646/webhooks/dlmm-signal`)
-- **Header:** `X-Webhook-Signature: <hex(HMAC-SHA256(secret, body))>`
+- **Headers** (all three on every request, one shared `secret`):
+  - `X-Webhook-Timestamp: <unix seconds>`: the `nowUnix` the caller passed to
+    `webhook.Send`, the same value as the envelope's `timestamp`.
+  - `X-Webhook-Signature-V2: <hex(HMAC-SHA256(secret, "<timestamp>.<body>"))>`:
+    lowercase hex, no `sha256=` prefix. Hermes v1.0.0 accepts only this one and
+    refuses a timestamp more than 300s from its own clock.
+  - `X-Webhook-Signature: <hex(HMAC-SHA256(secret, body))>`: legacy body-only
+    V1. Hermes (pre-1.0 and 1.0) checks V2 first and, when it is present,
+    decides on V2 alone, so this header is ignored there; it is kept for
+    receivers that predate V2.
   - `secret` = `HERMES_WEBHOOK_SECRET`, and must equal the `secret` in your
     Hermes `webhook_subscriptions.json` entry.
 - **Content-Type:** `application/json`
