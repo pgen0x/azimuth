@@ -225,6 +225,38 @@ wallet funding, AI runtime dependencies, user services, the skill symlink,
 resources, and executable architecture. It does not start the scanner, send
 transactions, write configuration, or change services.
 
+**Reading the output.** The default view opens with a summary line
+(`azimuth doctor - 40 pass | 3 warn | 1 fail | 4 info`, plus host, azimuth and
+Hermes versions), then groups checks into sections (Environment, Tools, Hermes,
+Redis/RPC/Wallet, AI route, systemd units, Host resources, Binaries). FAIL,
+WARN and INFO rows are shown in full, each fix on its own `-> fix:` line;
+passing checks collapse to one line per section (`13 units OK`). INFO is a
+finding that needs no action and never changes the exit code. Every check id
+stays on the same line as its status, so `grep 'WARN.*hermes.webhook.pin'`
+works. Lines wrap to `$COLUMNS` (default 100). Colour and icons appear only on a
+terminal with `NO_COLOR` unset; piped output is plain ASCII.
+
+| flag | output |
+|---|---|
+| (none) | grouped view, passes collapsed |
+| `--all` / `-v` | grouped view, every passing check listed |
+| `--plain` | the old flat one-row-per-check table |
+| `--json` | machine-readable report (unchanged) |
+
+**What it reads.** Without `--env-file`, when the installed `azimuth.service`
+loads this checkout's `.env`, doctor judges the daemon's *effective*
+environment: that file plus the unit's drop-in `EnvironmentFile`s (e.g.
+`~/.config/azimuth/*.conf`) and `Environment=` settings, in systemd's order. So
+an `AI_HEALTH_CMD` set in a drop-in is the probe doctor runs, with the daemon's
+environment. `--env-file FILE` reads that file alone. `SOLANA_PUBLIC_KEY` and
+`SOLANA_RPC_URLS` live in the Hermes profile by design; when they are absent
+from the daemon env, those checks (and the RPC/balance probes) report INFO
+rather than FAIL. Without `--profile`, doctor uses the profile named by
+`DEPLOY_CMD` / `REPORT_CMD` / `AI_HEALTH_CMD`, else the only profile with the
+`solana-dlmm` skill, else `~/.hermes/profiles/dlmm`; with none found the profile
+check is INFO. Exit 17 from the AI probe (route marked faulty, deterministic
+fallback for up to 2h) is a WARN.
+
 Use `--profile /path/to/profile` to check another profile's skill symlink.
 Doctor selects the newest bundled Python version under
 `$HERMES_HOME_BASE/tools/python-*/bin/python3` (`HERMES_HOME_BASE` defaults to

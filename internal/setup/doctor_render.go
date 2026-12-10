@@ -46,6 +46,8 @@ var sections = []section{
 	{"Binaries", "binaries", prefixed("binary.")},
 }
 
+var singular = map[string]string{"settings": "setting", "tools": "tool", "checks": "check", "units": "unit", "binaries": "binary"}
+
 func sectionOf(name string) int {
 	for i, s := range sections {
 		if s.match(name) {
@@ -82,7 +84,7 @@ func (r Report) WriteHuman(w io.Writer, o RenderOptions) error {
 	if counts[Info] > 0 {
 		summary += fmt.Sprintf("%s%d info", dot, counts[Info])
 	}
-	b.WriteString(o.bold(summary) + "\n")
+	b.WriteString(o.bold(wrapText(summary, o.Width, 0, "  ")) + "\n")
 	var meta []string
 	if host != "" {
 		meta = append(meta, "host "+host)
@@ -118,6 +120,9 @@ func (r Report) WriteHuman(w io.Writer, o RenderOptions) error {
 			o.row(&b, c)
 		}
 		if passed > 0 {
+			if passed == 1 {
+				noun = singular[noun]
+			}
 			label := fmt.Sprintf("%d %s OK", passed, noun)
 			if passed == len(checks) {
 				label = fmt.Sprintf("all %d %s OK", passed, noun)
