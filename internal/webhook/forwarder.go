@@ -10,12 +10,23 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strconv"
 	"time"
 )
 
 // Forwarder POSTs HMAC-signed signals to the Hermes webhook endpoint.
-// Signing scheme matches gobot's web3_wallet_tracker: hex(HMAC-SHA256(secret, body))
-// in the X-Webhook-Signature header.
+//
+// Every request carries two signatures under the same shared secret:
+//
+//   - V2: X-Webhook-Timestamp: <unix seconds> and
+//     X-Webhook-Signature-V2: hex(HMAC-SHA256(secret, "<timestamp>.<body>")).
+//     Hermes v1.0.0 accepts only this one (V1 is rejected) and refuses a
+//     timestamp more than 300s from its own clock.
+//   - V1 (legacy): X-Webhook-Signature: hex(HMAC-SHA256(secret, body)).
+//
+// Both Hermes generations check V2 first and, when it is present, decide on it
+// alone, so the extra V1 header is ignored there; it stays only for receivers
+// that predate V2.
 type Forwarder struct {
 	url    string
 	secret string
@@ -54,16 +65,16 @@ func (f *Forwarder) Send(source string, payload interface{}, nowUnix int64) erro
 		return err
 	}
 
-	mac := hmac.New(sha256.New, []byte(f.secret))
-	mac.Write(body)
-	sum := hex.EncodeToString(mac.Sum(nil))
+	ts := strconv.FormatInt(nowUnix, 10)
 
 	req, err := http.NewRequest(http.MethodPost, f.url, bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-Webhook-Signature", sum)
+	req.Header.Set("X-Webhook-Timestamp", ts)
+	req.Header.Set("X-Webhook-Signature-V2", signV2(f.secret, ts, body))
+	req.Header.Set("X-Webhook-Signature", signV1(f.secret, body))
 
 	deliveryID := ""
 	if source == "meteora_pool_discovery" {
@@ -107,4 +118,20 @@ func (f *Forwarder) Send(source string, payload interface{}, nowUnix int64) erro
 		return fmt.Errorf("webhook %d: %s", resp.StatusCode, string(b))
 	}
 	return nil
+}
+
+// signV1 is the legacy body-only signature: hex(HMAC-SHA256(secret, body)).
+func signV1(secret string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
+}
+
+// signV2 is hex(HMAC-SHA256(secret, "<timestamp>.<body>")), no "sha256=" prefix.
+func signV2(secret, timestamp string, body []byte) string {
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write([]byte(timestamp))
+	mac.Write([]byte{'.'})
+	mac.Write(body)
+	return hex.EncodeToString(mac.Sum(nil))
 }

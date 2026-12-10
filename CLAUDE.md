@@ -551,9 +551,13 @@ moves are never filtered, because a rug is a real loss. `--report` is cache-only
   passes. Plan + phase status: `docs/ROBINHOOD_CHAIN_PLAN.md`.
 - `internal/store` — `Seen` dedup set: Redis (`SetNX`, one key + TTL per pool)
   or in-memory map. Empty `REDIS_ADDR` selects in-memory.
-- `internal/webhook` — HMAC-SHA256 forwarder. Signature scheme
-  (`hex(HMAC-SHA256(secret, body))` in `X-Webhook-Signature`) must match the
-  Hermes/gobot side; the shared secret is `HERMES_WEBHOOK_SECRET`.
+- `internal/webhook` — HMAC-SHA256 forwarder. Sends V2
+  (`X-Webhook-Timestamp` = caller's `nowUnix`, `X-Webhook-Signature-V2` =
+  `hex(HMAC-SHA256(secret, "<ts>.<body>"))`) plus legacy V1
+  (`hex(HMAC-SHA256(secret, body))` in `X-Webhook-Signature`). Hermes v1.0.0
+  rejects V1 alone and a V2 timestamp more than 300s off, so pass a SEND-time
+  clock; both Hermes generations decide on V2 when it is present. The shared
+  secret is `HERMES_WEBHOOK_SECRET`.
 - `internal/deploy` — direct-deploy runner: execs `DEPLOY_CMD` with
   `--from-batch <payload> --mode <mode>` per batch, parses the pipeline's
   `🚀 DEPLOYED` / `🧪 DRY RUN DEPLOY` stdout markers, and pipes a condensed
