@@ -789,3 +789,71 @@ func TestHermesWebhookDrift(t *testing.T) {
 		t.Fatalf("absent profile file must skip: %+v", c)
 	}
 }
+
+func TestHermesVersionAndWebhookPin(t *testing.T) {
+	setup := func(t *testing.T, version string, route map[string]any) Report {
+		opts := fixture(t)
+		base := opts.Run
+		opts.Run = func(ctx context.Context, name string, args, env []string, dir string) (CommandResult, error) {
+			if len(args) == 1 && args[0] == "--version" {
+				if version == "" {
+					return CommandResult{Code: 1}, errors.New("no hermes")
+				}
+				return CommandResult{Output: "Hermes Agent v" + version + " (2026.9.24) · stable\nPython: 3.14.9\n"}, nil
+			}
+			return base(ctx, name, args, env, dir)
+		}
+		root := t.TempDir()
+		t.Setenv("HERMES_HOME", root)
+		if route != nil {
+			raw, _ := json.Marshal(map[string]any{"dlmm-signal": route})
+			if err := os.WriteFile(filepath.Join(root, "webhook_subscriptions.json"), raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return Doctor(context.Background(), opts)
+	}
+	pin := func(r Report) *Check {
+		for _, c := range r.Checks {
+			if c.Name == "hermes.webhook.pin" {
+				c := c
+				return &c
+			}
+		}
+		return nil
+	}
+	unpinned := map[string]any{"secret": "s", "prompt": "p"}
+
+	r := setup(t, "1.0.0", unpinned)
+	if c := findCheck(t, r, "hermes.version"); c.Status != Pass || !strings.Contains(c.Detail, "1.0.0") {
+		t.Fatalf("1.0.0 version: %+v", c)
+	}
+	if c := pin(r); c == nil || c.Status != Warn || !strings.Contains(c.Hint, "install.sh") {
+		t.Fatalf("unpinned route on 1.0 must warn: %+v", c)
+	}
+	if c := pin(setup(t, "1.0.0", map[string]any{"secret": "s", "signature": "generic"})); c == nil || c.Status != Pass {
+		t.Fatalf("generic pin must pass: %+v", c)
+	}
+	if c := pin(setup(t, "1.0.0", map[string]any{"secret": "s", "signature": "github"})); c == nil || c.Status != Fail {
+		t.Fatalf("non-generic pin rejects V2 and must fail: %+v", c)
+	}
+
+	r = setup(t, "0.23.0", unpinned)
+	if c := findCheck(t, r, "hermes.version"); c.Status != Warn || !strings.Contains(c.Hint, "2.34.7") {
+		t.Fatalf("pre-1.0 must warn about the V1 trap: %+v", c)
+	}
+	if c := pin(r); c != nil {
+		t.Fatalf("unpinned route on pre-1.0 Hermes must not warn: %+v", c)
+	}
+	if c := findCheck(t, setup(t, "", unpinned), "hermes.version"); c.Status != Warn {
+		t.Fatalf("unreadable version must warn: %+v", c)
+	}
+	if c := pin(setup(t, "1.0.0", nil)); c != nil {
+		t.Fatalf("absent root file must skip: %+v", c)
+	}
+	for _, c := range setup(t, "1.0.0", map[string]any{"secret": "very-secret-value", "signature": "github"}).Checks {
+		if strings.Contains(c.Detail+c.Hint, "very-secret-value") {
+			t.Fatal("secret leaked into doctor output")
+		}
+	}
+}

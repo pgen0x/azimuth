@@ -213,7 +213,8 @@ SUB_SRC="$REPO/assets/hermes/webhook_subscriptions.json"
 SUB_DST="$PROFILE/webhook_subscriptions.json"
 # The Hermes gateway serves $HERMES_HOME/webhook_subscriptions.json (the ROOT file), not the
 # profile copy, so the prompt is merged into both. An existing entry keeps its operator-set
-# fields (PRESERVE); a root file or entry that does not exist yet is never created here,
+# fields (PRESERVE); an entry with no `signature` pin gets the repo's "generic" (Hermes >= 1.0:
+# V2 only, closes relabelled-V1 replay; older Hermes ignores the key); a root file or entry that does not exist yet is never created here,
 # because a fresh entry would carry the repo's placeholder secret. Both writes are atomic.
 ROOT_SUB="${HERMES_HOME:-$HOME/.hermes}/webhook_subscriptions.json"
 merge_subscription() {  # merge_subscription <dst> <create-if-missing:0|1>
@@ -221,7 +222,7 @@ merge_subscription() {  # merge_subscription <dst> <create-if-missing:0|1>
 import json, os, sys, tempfile
 dst, src, profile, create = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4] == "1"
 s = json.loads(open(src).read().replace("__PROFILE__", profile))
-PRESERVE = ("secret", "deliver", "deliver_extra", "model", "enabled", "toolsets", "profile")
+PRESERVE = ("secret", "signature", "deliver", "deliver_extra", "model", "enabled", "toolsets", "profile")
 if os.path.exists(dst):
     d = json.load(open(dst))
 elif create:
@@ -251,7 +252,7 @@ with os.fdopen(fd, "w") as out:
     os.fsync(out.fileno())
 os.chmod(tmp, mode)
 os.replace(tmp, dst)
-print(f"   merged {', '.join(changed)} into {dst} (kept existing secret/delivery/model/toolsets/profile)")
+print(f"   merged {', '.join(changed)} into {dst} (kept existing secret/signature/delivery/model/toolsets/profile)")
 PY
 }
 if [ -f "$SUB_DST" ]; then

@@ -1,6 +1,7 @@
 {
   "dlmm-signal": {
     "secret": "dlmm-signal-secret-change-me",
+    "signature": "generic",
     "model": "markt",
     "enabled": true,
     "deliver": "telegram",
