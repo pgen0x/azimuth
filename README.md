@@ -225,23 +225,52 @@ wallet funding, AI runtime dependencies, user services, the skill symlink,
 resources, and executable architecture. It does not start the scanner, send
 transactions, write configuration, or change services.
 
-**Reading the output.** The default view opens with a summary line
-(`azimuth doctor - 40 pass | 3 warn | 1 fail | 4 info`, plus host, azimuth and
-Hermes versions), then groups checks into sections (Environment, Tools, Hermes,
-Redis/RPC/Wallet, AI route, systemd units, Host resources, Binaries). FAIL,
-WARN and INFO rows are shown in full, each fix on its own `-> fix:` line;
-passing checks collapse to one line per section (`13 units OK`). INFO is a
-finding that needs no action and never changes the exit code. Every check id
-stays on the same line as its status, so `grep 'WARN.*hermes.webhook.pin'`
-works. Lines wrap to `$COLUMNS` (default 100). Colour and icons appear only on a
-terminal with `NO_COLOR` unset; piped output is plain ASCII.
+**Reading the output.**
+
+```text
+┌──────────────────────────────────────────────────────────────────────────────┐
+│                              🩺 azimuth doctor                               │
+│          azimuth 2.36.0 · Hermes 1.0.0 · linux/arm64 · profile dlmm          │
+│                                 ⚠ 1 warning                                  │
+└──────────────────────────────────────────────────────────────────────────────┘
+
+◆ Redis / RPC / Wallet                                                   2 ✓ 1 ℹ
+  ✓ Redis           authenticated PING 2ms
+  ✓ RPC #1          healthy 120ms
+  ℹ wallet balance
+    → Balance not checked: SOLANA_PUBLIC_KEY lives in the profile, not the daemon env.
+
+◆ systemd units                                                          2 ✓ 1 ⚠
+  ✓ azimuth.service  active, enabled
+  ⚠ azimuth-sol-net-experiment.timer
+    → User unit is installed but is not both active and enabled.
+    → fix: Review configuration, then enable and start it when ready.
+
+24 passed · 1 warning · 0 failures · 4 info · 14.3s
+```
+
+The header box carries the versions, the host, the profile in use and a verdict
+(`✓ healthy`, `⚠ 3 warnings`, `✗ 1 failure, 2 warnings`). Each section header
+(Environment, Tools, Hermes, Redis / RPC / Wallet, AI route, systemd units,
+Host resources, Binaries) has a right-aligned tally. Every check is one line: a
+status icon (`✓` pass, `⚠` warn, `✗` fail, `ℹ` info), a short label and its key
+fact (a version, a latency, a size, a unit state). Anything not passing gets `→`
+lines with the detail and the fix. INFO needs no action and never changes the
+exit code. The footer has the counts and the run time.
+
+Colour appears only on a terminal with `NO_COLOR` unset. Icons and box drawing
+need a UTF-8 locale (`LC_ALL` / `LC_CTYPE` / `LANG`) and `TERM` other than
+`dumb`; otherwise doctor prints an ASCII fallback (`[ok]`, `[warn]`, `[FAIL]`,
+`[info]`, `->`). Lines wrap to `$COLUMNS` (default 100).
 
 | flag | output |
 |---|---|
-| (none) | grouped view, passes collapsed |
-| `--all` / `-v` | grouped view, every passing check listed |
-| `--plain` | the old flat one-row-per-check table |
+| (none) | every check, one line each |
+| `--quiet` / `-q` | only WARN and FAIL checks |
+| `--ids` | also each check id, dim on the right |
+| `--plain` | the legacy table, one `STATUS  check.id  detail  fix` row per check (for grep) |
 | `--json` | machine-readable report (unchanged) |
+| `--all` / `-v` | accepted for compatibility; every check is already listed |
 
 **What it reads.** Without `--env-file`, when the installed `azimuth.service`
 loads this checkout's `.env`, doctor judges the daemon's *effective*
