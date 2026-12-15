@@ -29,6 +29,14 @@ its exit loop ships disabled until you deploy there yourself.
 > ⚠️ **This trades real funds.** DYOR. NFA. Use at your own risk — see
 > [Disclaimer](#disclaimer).
 
+<p align="center">
+  <a href="#dashboard">
+    <img src="docs/assets/dashboard/overview.png" alt="Azimuth dashboard: today's SOL growth broken down by source, a stacked daily balance chart, and the live experiments table" width="100%">
+  </a>
+  <br>
+  <sub>The bundled read-only dashboard. Sample data: addresses are randomized and SOL amounts are rescaled.</sub>
+</p>
+
 ---
 
 ## Table of Contents
@@ -682,6 +690,18 @@ Only the rent timer sends transactions, so it has its own flag. `--with-ops`
 installs its files but does not enable it.
 
 ### Dashboard
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/dashboard/capital.png" alt="Capital page: wallet cash, balance history, daily deltas and a monthly P&amp;L calendar"><br><sub><b>capital</b>: balance history, daily deltas, P&amp;L calendar</sub></td>
+    <td width="50%"><img src="docs/assets/dashboard/ops.png" alt="Ops page: alerts, entry funnel with reject reasons per gate, and host and service health"><br><sub><b>ops</b>: alerts, entry funnel by gate, service health</sub></td>
+  </tr>
+  <tr>
+    <td colspan="2"><img src="docs/assets/dashboard/journal.png" alt="Journal page: every candidate, AI decision, gate, deploy, exit and swap with explicit identifiers and Solscan links"><br><sub><b>journal</b>: candidate → AI → gate → deploy → exit → swap, each row tied to explicit on-chain identifiers</sub></td>
+  </tr>
+</table>
+
+<sub>Screenshots use sample data: addresses and signatures are randomized and SOL amounts are rescaled.</sub>
 
 `azimuth-dashboard` serves overview, capital, live and ops pages on
 `127.0.0.1:8787` (loopback only; forward it over SSH for remote use). The
