@@ -58,14 +58,21 @@ def main():
             assert close.call_args.kwargs["emergency_exit"] is expected
     reconciliation = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
                           and ast.unparse(n.test) == "api_available and blockchain_positions")
-    for verdict, adopted in [({"success":False,"funded":True}, True),
-                             ({"success":False,"funded":False}, False),
-                             ({"success":True}, False)]:
+    # (reclaim verdict, API balance, targeted account read, adopted)
+    for verdict, api_sol, live, adopted in [({"success":False,"funded":True}, 0, True, True),
+                                            ({"success":False,"funded":False}, 0, True, False),
+                                            ({"success":True}, 0, True, False),
+                                            (None, 0.5, True, True),
+                                            # stale API row for a settled close: never re-adopt
+                                            (None, 0.5, False, False),
+                                            # RPC unknown: still adopt, never strand an orphan
+                                            (None, 0.5, None, True)]:
         writes = []
         def reclaim(*args, **kwargs):
             assert kwargs.get("empty_only") is True
             return verdict, None
-        scope = dict(api_available=True, blockchain_positions={"pos":{"balances_sol":0,"pool":"pool"}},
+        scope = dict(api_available=True, blockchain_positions={"pos":{"balances_sol":api_sol,"pool":"pool"}},
+                     position_live_onchain=lambda _addr, _live=live: _live,
                      active_positions=[], get_position_metadata=lambda _:None,
                      cli=SimpleNamespace(report_only=False), wallet_address="wallet", now=100,
                      close_position=reclaim, recover_position_metadata=lambda *a:{"mode":"turnover","size_sol":0.12,"deployed_at":90},
@@ -484,6 +491,7 @@ def main():
                         "base_mint":"TOKEN", "dev":"developer", "signal":{"holders":0},
                         "deployed_at":1,"size_sol":0.1,"entry_price":2},
                     run_command=commands.append, cli=SimpleNamespace(report_only=report_only),
+                    position_live_onchain=lambda _:True,
                     print=lambda *a:None, time=SimpleNamespace(time=lambda:10000), json=json)
                 exec(compile(recovery,"monitor-recovery","exec"),ns)
                 sets=[c for c in commands if " set " in c]
