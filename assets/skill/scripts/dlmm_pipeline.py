@@ -25,6 +25,7 @@ from dlmm_candidate_watch import record_pipeline_candidates, record_pipeline_rej
 from dlmm_reentry_shadow import record_reentry_blocked
 from dlmm_geometry_shadow import record_entry as record_geometry_shadow
 from dlmm_bot_band import bots_penalty, audit_tag as bot_audit_tag
+from dlmm_entry_fields import entry_fields, pair_volumes
 from dlmm_fee_gate import pulse_fee_bar, fee_gate_tag, batch_fee_bar
 from dlmm_downtrend_gate import h24_bar as downtrend_h24_bar, waiver_tag as downtrend_waiver_tag
 from dlmm_downtrend_gate import h6_bar as downtrend_h6_bar, h6_waiver_tag as downtrend_h6_waiver_tag
@@ -986,7 +987,7 @@ def predeploy_live_gate_reject(candidate, deploy_sol, timeframe):
     base_mint = candidate.get("base_mint", "")
     if not base_mint:
         return "base mint unavailable"
-    pool_evidence = {"pool_liquidity_usd": None}
+    pool_evidence = {"pool_liquidity_usd": None, "pool_volume_5m_usd": None, "pool_volume_1h_usd": None}
     m5, h1, h6, h24 = get_momentum(base_mint, pool=candidate["pool"], evidence=pool_evidence)
     exit_floor = load_exit_params()["MIN_EXIT_LIQUIDITY_USD"]
     checks = candidate["entry_live_gates"] = {
@@ -994,6 +995,8 @@ def predeploy_live_gate_reject(candidate, deploy_sol, timeframe):
         "m5_pct": m5, "h1_pct": h1, "h6_pct": h6, "h24_pct": h24,
         "screened_fee_tvl_ratio": None, "live_fee_tvl_ratio": None, "price_impact_pct": None,
         "pool_liquidity_usd": pool_evidence["pool_liquidity_usd"],
+        "pool_volume_5m_usd": pool_evidence["pool_volume_5m_usd"],
+        "pool_volume_1h_usd": pool_evidence["pool_volume_1h_usd"],
         "exit_liquidity_floor_usd": exit_floor,
     }
     liquidity = pool_evidence["pool_liquidity_usd"]
@@ -1078,9 +1081,13 @@ def get_momentum(mint, *, pool=None, evidence=None):
         # the deepest venue, but only the exact Solana pool can prove depth.
         if pool is not None and evidence is not None:
             evidence["pool_liquidity_usd"] = None
+            evidence["pool_volume_5m_usd"] = evidence["pool_volume_1h_usd"] = None
             for pair in pairs:
                 if pair.get("chainId") != "solana" or pair.get("pairAddress") != pool:
                     continue
+                # Measurement only (dlmm_entry_fields): this pool's own window
+                # volumes from the same response. No gate reads them.
+                evidence["pool_volume_5m_usd"], evidence["pool_volume_1h_usd"] = pair_volumes(pair)
                 value = (pair.get("liquidity") or {}).get("usd")
                 try:
                     if value is not None and not isinstance(value, bool):
@@ -2847,6 +2854,9 @@ def main():
                              "is_pvp", "h1", "relaxed",
                              "entry_live_gates", "pool_cash_gate", "downtrend_gate", "reentry", "fee_gate")
                              if winner.get(key) is not None})
+    # Measurement only (dlmm_entry_fields): pool age, top-10 share, window volumes,
+    # GMGN smart/KOL counts and the PvP flag, null when unknown. No gate reads them.
+    entry_context["signal"].update(entry_fields(winner, time.time()))
     if mode == "pulse":
         # Below the old 0.05 fee bar: the PULSE_MIN_FEE_ACTIVE_TVL kill-rule cohort
         # (dlmm_stats.py --fee-gate). The daemon tags the candidate; fill it in if it did not.

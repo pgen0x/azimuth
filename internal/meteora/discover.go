@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/url"
 	"strings"
@@ -147,6 +148,9 @@ func FetchTopPools(baseURL string, mp ModeParams) ([]Pool, error) {
 	if err := json.NewDecoder(resp.Body).Decode(&out); err != nil {
 		return nil, fmt.Errorf("decode discover: %w", err)
 	}
+	for i := range out.Data {
+		out.Data[i].recordWindowVolume(mp.Timeframe, out.Data[i].VolumeWindow)
+	}
 	applyVolatilityTimeframe(baseURL, out.Data, mp)
 	return out.Data, nil
 }
@@ -203,8 +207,23 @@ func applyVolatilityTimeframe(baseURL string, pools []Pool, mp ModeParams) {
 		pools[i].Volatility = d.volatility
 		if d.volume > 0 {
 			pools[i].VolumeWindow = d.volume
+			// Same trust rule as the overwrite: a zero here is not a reading.
+			pools[i].recordWindowVolume(tf, d.volume)
 		}
 	}
+}
+
+// recordWindowVolume keeps one window's volume reading next to VolumeWindow,
+// which a later re-read may overwrite. Negative or non-finite readings are not
+// kept.
+func (p *Pool) recordWindowVolume(timeframe string, volume float64) {
+	if timeframe == "" || volume < 0 || math.IsNaN(volume) || math.IsInf(volume, 0) {
+		return
+	}
+	if p.WindowVolumeUSD == nil {
+		p.WindowVolumeUSD = map[string]float64{}
+	}
+	p.WindowVolumeUSD[timeframe] = volume
 }
 
 // fetchPoolDetail re-reads one pool at a different timeframe: same endpoint,
