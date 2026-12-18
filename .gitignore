@@ -33,3 +33,5 @@ assets/skill/node_modules/
 
 # graphify knowledge-graph output — regenerable from source (/graphify .)
 graphify-out/
+# research caches (datapi OHLCV for offline replays)
+/.cache/
