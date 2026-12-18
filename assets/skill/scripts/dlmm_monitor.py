@@ -2404,6 +2404,15 @@ def main():
             if cli.report_only:
                 print(f"➕ [report-only] Untracked FUNDED position {oc_addr} ({bal_sol:.4f} SOL) — would adopt.")
                 continue
+            # The portfolio API can keep listing a position for a while after
+            # its close settled. Adopting that stale row re-closes it every tick
+            # ("not found" -> verified gone -> another close card + journal row).
+            # A targeted account read is authoritative; only a proven absence
+            # skips, an RPC failure (None) still adopts.
+            if position_live_onchain(oc_addr) is False:
+                print(f"👻 Portfolio API still lists {oc_addr} (pool {oc_pool}) but its account is gone"
+                      " on-chain; stale index, not adopting.")
+                continue
             # Recover what we knew about this position before it was orphaned.
             # Adopting it blank leaves it managed by the DEFAULT rails rather
             # than its own — which is half of what made STACY-SOL expensive.
