@@ -55,27 +55,29 @@ type rivalPoolSearch struct {
 	} `json:"data"`
 }
 
-func searchAssetsBySymbol(symbol string) []pvpAsset {
+// searchAssetsBySymbol returns the Jupiter search results for a symbol and
+// whether the search returned an answer at all (ok=false on any failure).
+func searchAssetsBySymbol(symbol string) ([]pvpAsset, bool) {
 	req, err := http.NewRequest(http.MethodGet, jupAssetSearchURL+"?query="+url.QueryEscape(symbol), nil)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	// Cloudflare 403s Go's default User-Agent; a curl UA passes (see audit.go).
 	req.Header.Set("User-Agent", "curl/8.5.0")
 	req.Header.Set("Accept", "application/json")
 	resp, err := auditClient.Do(req)
 	if err != nil {
-		return nil
+		return nil, false
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil
+		return nil, false
 	}
 	var assets []pvpAsset
 	if err := json.NewDecoder(resp.Body).Decode(&assets); err != nil {
-		return nil
+		return nil, false
 	}
-	return assets
+	return assets, true
 }
 
 // findRivalPool returns the rival token's strongest live DLMM pool, if any
@@ -119,18 +121,24 @@ func findRivalPool(mint string) (address string, tvl float64, ok bool) {
 // plus one pool lookup per legitimate rival — the batch is small (post-gate),
 // so this stays within the same request budget as the audit gate.
 func EnrichPVP(batch []*Candidate) int {
-	cache := map[string][]pvpAsset{}
+	type search struct {
+		assets []pvpAsset
+		ok     bool
+	}
+	cache := map[string]search{}
 	flagged := 0
 	for _, c := range batch {
 		symbol := strings.ToUpper(strings.TrimSpace(c.BaseSymbol))
 		if symbol == "" || c.BaseMint == "" {
 			continue
 		}
-		assets, seen := cache[symbol]
+		found, seen := cache[symbol]
 		if !seen {
-			assets = searchAssetsBySymbol(symbol)
-			cache[symbol] = assets
+			found.assets, found.ok = searchAssetsBySymbol(symbol)
+			cache[symbol] = found
 		}
+		assets := found.assets
+		c.PVPChecked = found.ok
 
 		var rivals []pvpAsset
 		for _, a := range assets {

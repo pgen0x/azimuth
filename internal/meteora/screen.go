@@ -462,7 +462,31 @@ func Screen(p Pool, mp ModeParams) (*Candidate, string) {
 		VolumeActiveTVLRatio: p.VolumeActiveTVLRatio,
 		UniqueLPs:            p.UniqueLPs,
 		PositionsCreated:     p.PositionsCreated,
+		PoolCreatedAtMs:      createdAtMs(p.PoolCreatedAtMs),
+		Volume5mUSD:          windowVolume(p, "5m"),
+		Volume30mUSD:         windowVolume(p, "30m"),
+		Volume1hUSD:          windowVolume(p, "1h"),
 	}, ""
+}
+
+// createdAtMs returns the discovery API's pool creation time as whole unix ms,
+// or nil when the field is absent, not positive or not finite.
+func createdAtMs(v *float64) *int64 {
+	if v == nil || !(*v > 0) || math.IsInf(*v, 0) {
+		return nil
+	}
+	ms := int64(*v)
+	return &ms
+}
+
+// windowVolume returns the volume this poll read for one timeframe, or nil when
+// that window was not read. Measurement only.
+func windowVolume(p Pool, timeframe string) *float64 {
+	v, ok := p.WindowVolumeUSD[timeframe]
+	if !ok {
+		return nil
+	}
+	return &v
 }
 
 // degenScore returns a pool's 0..100 efficiency score: the geometric mean of
