@@ -5,6 +5,20 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.37.0](https://github.com/pgen0x/azimuth/compare/v2.36.0...v2.37.0) (2026-12-24)
+
+
+### Features
+
+* **journal:** record missing entry-time fields on Solana entries ([#401](https://github.com/pgen0x/azimuth/issues/401)) ([66fc32f](https://github.com/pgen0x/azimuth/commit/66fc32f79904e0fb555f23f3fc68be8449eeafa2))
+* **research:** pulse entry left-tail study ([#399](https://github.com/pgen0x/azimuth/issues/399)) ([3acccf6](https://github.com/pgen0x/azimuth/commit/3acccf656b563d2968f4e6465ef7bec62ab20078))
+* **research:** two-sided DLMM replay vs sol_bidask on pulse entries ([#396](https://github.com/pgen0x/azimuth/issues/396)) ([d70311b](https://github.com/pgen0x/azimuth/commit/d70311b120e3134cce6b24d09291b03d6d41f8dd))
+
+
+### Bug Fixes
+
+* **monitor:** skip adopting positions whose account is gone on-chain ([#400](https://github.com/pgen0x/azimuth/issues/400)) ([6e45faa](https://github.com/pgen0x/azimuth/commit/6e45faa3d33f64cb11bc9495bad95456a4f7cb74))
+
 ## [2.36.0](https://github.com/pgen0x/azimuth/compare/v2.35.0...v2.36.0) (2026-12-10)
 
 
