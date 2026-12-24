@@ -66,6 +66,16 @@ type Pool struct {
 	TokenY               Token      `json:"token_y"`
 	DlmmParams           DlmmParams `json:"dlmm_params"`
 
+	// PoolCreatedAtMs is the pool's creation time (unix milliseconds) as the
+	// discovery API reports it. Nil when the field is absent or not positive.
+	PoolCreatedAtMs *float64 `json:"pool_created_at"`
+
+	// WindowVolumeUSD keeps every window volume this poll already read, keyed by
+	// timeframe ("5m" from the pulse page, "30m" from the volatility re-read).
+	// VolumeWindow is overwritten by the re-read, so this is the only copy of the
+	// page's own figure. Measurement only: no gate reads it.
+	WindowVolumeUSD map[string]float64 `json:"-"`
+
 	// Authoritative risk flags from the discovery API (cheaper + more reliable
 	// than parsing the warnings array).
 	HasCriticalWarnings        bool `json:"base_token_has_critical_warnings"`
@@ -201,6 +211,20 @@ type Candidate struct {
 	PVPRivalTVL     float64 `json:"pvp_rival_tvl,omitempty"`
 	PVPRivalHolders float64 `json:"pvp_rival_holders,omitempty"`
 	PVPRivalFeesSOL float64 `json:"pvp_rival_fees_sol,omitempty"`
+	// PVPChecked is true when the rival search for this symbol returned an answer,
+	// so is_pvp absent means "no rival" rather than "unknown". Absent = the search
+	// failed or never ran. A failed rival-pool lookup still reads as no rival.
+	PVPChecked bool `json:"pvp_checked,omitempty"`
+
+	// Entry-time measurement fields (journaled on the entry, read by no gate).
+	// PoolCreatedAtMs is the discovery API's pool creation time in unix ms; the
+	// pipeline turns it into pool_age_min with its own clock. Volume5mUSD /
+	// Volume30mUSD / Volume1hUSD are absolute window volumes this poll already
+	// read; absent = that window was not read, never zero.
+	PoolCreatedAtMs *int64   `json:"pool_created_at_ms,omitempty"`
+	Volume5mUSD     *float64 `json:"volume_5m_usd,omitempty"`
+	Volume30mUSD    *float64 `json:"volume_30m_usd,omitempty"`
+	Volume1hUSD     *float64 `json:"volume_1h_usd,omitempty"`
 }
 
 // boolOr dereferences an optional bool, returning def when the pointer is nil
