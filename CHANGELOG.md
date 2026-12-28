@@ -5,6 +5,13 @@ All notable changes to this project are documented here.
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/).
 
+## [2.38.0](https://github.com/pgen0x/azimuth/compare/v2.37.0...v2.38.0) (2026-12-28)
+
+
+### Features
+
+* **research:** one-shot runner for the pulse momentum band pre-registration ([#402](https://github.com/pgen0x/azimuth/issues/402)) ([2a3540a](https://github.com/pgen0x/azimuth/commit/2a3540ad5f74373a2b22f143b6cb4b0a72d0d0f1))
+
 ## [2.37.0](https://github.com/pgen0x/azimuth/compare/v2.36.0...v2.37.0) (2026-12-24)
 
 
